@@ -106,16 +106,56 @@ class ProviderManager:
         key = getattr(req, "groqKey", None) or os.getenv("GROQ_API_KEY")
         if not key:
             return {}
+
+        valid_groq_models = [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "mixtral-8x7b-32768",
+            "gemma2-9b-it",
+            "deepseek-r1-distill-llama-70b"
+        ]
+
+        user_model = getattr(req, "modelSelection", None) or ""
+        candidate_models = []
+        if user_model and user_model in valid_groq_models:
+            candidate_models.append(user_model)
+        elif user_model and any(k in user_model.lower() for k in ["llama", "mixtral", "gemma", "deepseek"]):
+            candidate_models.append(user_model)
+
+        # Default fast Groq models
+        candidate_models.extend(["llama-3.3-70b-versatile", "llama-3.1-8b-instant"])
+        seen = set()
+        candidate_models = [m for m in candidate_models if not (m in seen or seen.add(m))]
+
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        data = {
-            "model": getattr(req, "modelSelection", None) or self.default_groq_model,
-            "messages": messages,
-            "temperature": 0.3
-        }
-        res = await self._post_json("https://api.groq.com/openai/v1/chat/completions", headers, data, "groq")
-        if res and "choices" in res:
-            content = res["choices"][0]["message"]["content"].strip()
-            return self._extract_json_from_content(content) or {}
+        
+        # Ensure system prompt asks for JSON
+        groq_messages = list(messages)
+        if not any(m.get("role") == "system" for m in groq_messages):
+            groq_messages.insert(0, {
+                "role": "system",
+                "content": "You are LUNA AI OS. Respond strictly in valid JSON adhering to schema: {speech: string, state: string, action: string, sysCommand: string, alreadyExecuted: boolean, logs: string[]}."
+            })
+
+        for model in candidate_models:
+            data = {
+                "model": model,
+                "messages": groq_messages,
+                "response_format": {"type": "json_object"},
+                "temperature": 0.3
+            }
+            try:
+                res = await self._post_json("https://api.groq.com/openai/v1/chat/completions", headers, data, "groq")
+                if res and "choices" in res:
+                    content = res["choices"][0]["message"]["content"].strip()
+                    parsed = self._extract_json_from_content(content)
+                    if parsed and isinstance(parsed, dict) and "speech" in parsed:
+                        parsed["providerUsed"] = "groq"
+                        parsed["modelUsed"] = model
+                        return parsed
+            except Exception as e:
+                print(f"[Groq] Model '{model}' error: {e}")
+                continue
         return {}
 
     async def _try_gemini(self, messages: List[Dict], req) -> Dict:
@@ -144,22 +184,25 @@ class ProviderManager:
         if not gemini_contents and system_prompt:
             gemini_contents.append(types.Content(role="user", parts=[types.Part.from_text(text="Hello")]))
 
+        user_override = getattr(req, "modelSelection", None) or ""
         candidate_models = []
-        user_override = getattr(req, "modelSelection", None)
-        if user_override:
-            uo_lower = user_override.lower()
-            if "3.5" in uo_lower:
-                candidate_models.append("gemini-3.5-flash")
-            elif "3.6" in uo_lower:
-                candidate_models.append("gemini-3.6-flash")
-            elif "3.8" in uo_lower:
-                candidate_models.append("gemini-3.8-flash")
-            elif "3.7" in uo_lower:
-                candidate_models.append("gemini-3.7-flash")
-            elif "gemini" in uo_lower:
-                candidate_models.append(user_override)
-        # Always fallback to the fastest, most reliable models first
-        candidate_models.extend(["gemini-3.5-flash", "gemini-3.6-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash"])
+        uo_lower = user_override.lower()
+        if "3.8" in uo_lower:
+            candidate_models.append("gemini-3.8-flash")
+        elif "3.5" in uo_lower:
+            candidate_models.append("gemini-3.5-flash-lite")
+        elif "3.1" in uo_lower:
+            candidate_models.append("gemini-3.1-flash-lite")
+        elif "gemini" in uo_lower and not any(k in uo_lower for k in ["llama", "gpt", "deepseek"]):
+            candidate_models.append(user_override)
+
+        # Fastest active Gemini models without high demand throttling
+        candidate_models.extend([
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash"
+        ])
 
         seen = set()
         candidate_models = [m for m in candidate_models if not (m in seen or seen.add(m))]
@@ -170,7 +213,7 @@ class ProviderManager:
 
             config_args = {
                 "response_mime_type": "application/json",
-                "temperature": 0.5
+                "temperature": 0.4
             }
             if system_prompt:
                 config_args["system_instruction"] = system_prompt
@@ -179,7 +222,7 @@ class ProviderManager:
 
             for model_name in candidate_models:
                 try:
-                    # Timeout per candidate model to prevent stalling when high demand occurs
+                    # Snappy 3.2s timeout per candidate to prevent long delays
                     res = await asyncio.wait_for(
                         asyncio.to_thread(
                             client.models.generate_content,
@@ -187,14 +230,16 @@ class ProviderManager:
                             contents=gemini_contents,
                             config=config
                         ),
-                        timeout=5.0
+                        timeout=3.2
                     )
                     if res and res.text:
                         parsed = self._extract_json_from_content(res.text.strip())
                         if parsed and isinstance(parsed, dict) and "speech" in parsed:
+                            parsed["providerUsed"] = "gemini"
+                            parsed["modelUsed"] = model_name
                             return parsed
                 except Exception as model_err:
-                    print(f"[Gemini] Model '{model_name}' failed or busy: {model_err}")
+                    print(f"[Gemini] Model '{model_name}' busy or failed: {model_err}")
                     continue
         except Exception as e:
             print(f"[Gemini] Client error: {e}")
@@ -339,8 +384,8 @@ class ProviderManager:
         return {}
 
     async def get_json(self, messages: List[Dict], req) -> Dict:
-        """Fetch JSON from primary selected provider with auto-fallback to providers with valid keys and offline Ollama."""
-        primary = getattr(req, "activeProvider", "gemini")
+        """Fetch JSON with intelligent auto-switching and seamless provider failover."""
+        primary = getattr(req, "activeProvider", "auto") or "auto"
         if getattr(req, "isLocalLlm", False):
             primary = "local"
 
@@ -378,28 +423,49 @@ class ProviderManager:
 
         keyed_providers = [p for p in provider_funcs if has_key(p)]
 
-        if primary in keyed_providers:
+        # Determine execution order based on mode
+        if primary == "auto":
+            # Auto-switch mode: Prioritize Gemini then Groq, or Groq then Gemini if only Groq key present
+            order = []
+            if has_key("gemini"):
+                order.append("gemini")
+            if has_key("groq"):
+                order.append("groq")
+            # Append other keyed providers
+            for p in keyed_providers:
+                if p not in order:
+                    order.append(p)
+        elif primary in provider_funcs:
+            # Manual mode: Prioritize user-chosen provider, then auto-switch fallback
             order = [primary] + [p for p in keyed_providers if p != primary]
-        elif keyed_providers:
-            order = keyed_providers
         else:
-            order = [primary] + [p for p in provider_funcs if p != primary]
+            order = keyed_providers or ["gemini", "groq"]
 
+        # Track attempts and auto-switch transitions
+        attempted = []
         for p in order:
             func = provider_funcs.get(p)
-            if func:
-                try:
-                    res = await func(messages, req)
-                    if res and isinstance(res, dict) and "speech" in res and res["speech"].strip():
-                        return res
-                except Exception as e:
-                    print(f"[{p}] Provider execution exception: {e}")
+            if not func:
+                continue
+            attempted.append(p)
+            try:
+                res = await func(messages, req)
+                if res and isinstance(res, dict) and "speech" in res and res["speech"].strip():
+                    res["provider"] = p
+                    if len(attempted) > 1:
+                        logs = res.get("logs", [])
+                        logs.append(f"[AUTO-SWITCH] Seamlessly switched from {attempted[0]} to {p}")
+                        res["logs"] = logs
+                    return res
+            except Exception as e:
+                print(f"[{p}] Provider execution exception: {e}")
 
         # AUTO-SWITCH TO LOCAL OLLAMA IF ALL CLOUD PROVIDERS FAILED (Offline resilience)
         try:
             print("[AUTO-SWITCH] Cloud providers unavailable. Engaging local Ollama...")
             ollama_res = await self._try_ollama(messages, req)
             if ollama_res and isinstance(ollama_res, dict) and "speech" in ollama_res and ollama_res["speech"].strip():
+                ollama_res["provider"] = "local"
                 logs = ollama_res.get("logs", [])
                 logs.append("[AUTO-SWITCH] Offline Local LLM Active (Ollama luna-2.5b)")
                 ollama_res["logs"] = logs

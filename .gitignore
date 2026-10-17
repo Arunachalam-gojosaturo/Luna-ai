@@ -44,6 +44,9 @@ backend/agents/whatsapp_agent/qr.png
 backend/agents/whatsapp_agent/qr_base64.txt
 backend/agents/whatsapp_agent/auth_info_baileys/
 **/auth_info_baileys/**
+backend/agents/whatsapp_agent/reply_*
+backend/agents/whatsapp_agent/*.mp3
+backend/agents/whatsapp_agent/*.ogg
 luna_chat.db
 luna_memory.db
 audit.log

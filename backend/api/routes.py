@@ -40,7 +40,7 @@ class CommandRequest(BaseModel):
     cohereKey: str = ""
     openaiKey: str = ""
     modelSelection: str = ""
-    activeProvider: str = "gemini" if os.getenv("GEMINI_API_KEY") else "groq"
+    activeProvider: str = "auto"
     isLocalLlm: bool = False
     localLlmUrl: str = ""
     localLlmModel: str = ""

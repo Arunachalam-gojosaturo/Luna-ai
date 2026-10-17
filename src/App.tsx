@@ -5,7 +5,7 @@ import {
   Cpu, Activity, CheckCircle2, AlertTriangle, ShieldAlert, Wifi, Battery, Play,
   Send, Plus, Trash2, Heart, Sparkles, Volume2, Globe, Server, Check, HelpCircle,
   Sun, Moon, Gauge, Terminal, ArrowLeft, FileText, FileImage, File, X, ChevronRight,
-  Copy
+  Copy, Zap
 } from "lucide-react";
 
 import { 
@@ -27,6 +27,100 @@ const formatBytes = (bytes: number, decimals = 2) => {
   const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+};
+
+const getProviderInfo = (provider: string) => {
+  switch (provider) {
+    case "auto":
+      return {
+        label: "⚡ Auto-Switch (Gemini ⚡ Groq)",
+        shortName: "Auto-Switch",
+        speed: "<0.8s failover",
+        badgeClass: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+        dotClass: "bg-emerald-400"
+      };
+    case "gemini":
+      return {
+        label: "🧠 Google Gemini 3.5 Flash",
+        shortName: "Gemini 3.5",
+        speed: "~0.9s",
+        badgeClass: "bg-cyan-500/10 text-cyan-400 border-cyan-500/20",
+        dotClass: "bg-cyan-400"
+      };
+    case "groq":
+      return {
+        label: "⚡ Groq Llama 3.3 70B",
+        shortName: "Groq 70B",
+        speed: "~0.5s ultra-fast",
+        badgeClass: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+        dotClass: "bg-amber-400"
+      };
+    case "cerebras":
+      return {
+        label: "⚡ Cerebras Llama 3.3",
+        shortName: "Cerebras",
+        speed: "~0.4s",
+        badgeClass: "bg-orange-500/10 text-orange-400 border-orange-500/20",
+        dotClass: "bg-orange-400"
+      };
+    case "openrouter":
+      return {
+        label: "🌐 OpenRouter Cloud",
+        shortName: "OpenRouter",
+        speed: "~1.5s",
+        badgeClass: "bg-purple-500/10 text-purple-400 border-purple-500/20",
+        dotClass: "bg-purple-400"
+      };
+    case "github":
+      return {
+        label: "🐙 GitHub Models GPT-4o",
+        shortName: "GitHub Models",
+        speed: "~1.2s",
+        badgeClass: "bg-sky-500/10 text-sky-400 border-sky-500/20",
+        dotClass: "bg-sky-400"
+      };
+    case "nvidia":
+      return {
+        label: "🟢 NVIDIA NIM DeepSeek",
+        shortName: "NVIDIA NIM",
+        speed: "~1.8s",
+        badgeClass: "bg-green-500/10 text-green-400 border-green-500/20",
+        dotClass: "bg-green-400"
+      };
+    case "openai":
+      return {
+        label: "🤖 OpenAI GPT-4o Mini",
+        shortName: "OpenAI",
+        speed: "~1.2s",
+        badgeClass: "bg-teal-500/10 text-teal-400 border-teal-500/20",
+        dotClass: "bg-teal-400"
+      };
+    case "local":
+    case "ollama":
+      return {
+        label: "🖥️ Local Ollama (Offline)",
+        shortName: "Local Ollama",
+        speed: "Offline",
+        badgeClass: "bg-rose-500/10 text-rose-400 border-rose-500/20",
+        dotClass: "bg-rose-400"
+      };
+    case "openclaw":
+      return {
+        label: "🦅 Open Claw Gateway",
+        shortName: "OpenClaw",
+        speed: "Gateway",
+        badgeClass: "bg-indigo-500/10 text-indigo-400 border-indigo-500/20",
+        dotClass: "bg-indigo-400"
+      };
+    default:
+      return {
+        label: "⚡ Auto-Switch (Gemini ⚡ Groq)",
+        shortName: "Auto-Switch",
+        speed: "<0.8s",
+        badgeClass: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+        dotClass: "bg-emerald-400"
+      };
+  }
 };
 
 export default function App() {
@@ -115,7 +209,7 @@ export default function App() {
           openRouterKey: localStorage.getItem("openRouterKey") || "",
           openaiKey: localStorage.getItem("openaiKey") || "",
           modelSelection: "",
-          activeProvider: "groq",
+          activeProvider: "auto",
           isLocalLlm: false,
           localLlmUrl: "http://localhost:11434",
           localLlmModel: "llama3",
@@ -135,7 +229,7 @@ export default function App() {
       openRouterKey: localStorage.getItem("openRouterKey") || "",
       openaiKey: localStorage.getItem("openaiKey") || "",
       modelSelection: "",
-      activeProvider: "groq",
+      activeProvider: "auto",
       isLocalLlm: false,
       localLlmUrl: "http://localhost:11434",
       localLlmModel: "llama3",
@@ -500,13 +594,14 @@ export default function App() {
   const [chatInput, setChatInput] = useState<string>("");
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-  const [chatMessages, setChatMessages] = useState<{ sender: 'user' | 'luna'; text: string; timestamp: string }[]>(() => {
+  const [playingMsgIdx, setPlayingMsgIdx] = useState<number | null>(null);
+  const [chatMessages, setChatMessages] = useState<{ sender: 'user' | 'luna'; text: string; timestamp: string; provider?: string }[]>(() => {
     try {
       const saved = localStorage.getItem("chatMessages");
       if (saved) return JSON.parse(saved);
     } catch {}
     return [
-      { sender: 'luna', text: "Hello! I am Luna — an advanced autonomous AI operating system and intelligent workstation companion. All core systems are online and running at peak performance. What are we conquering today?", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}) }
+      { sender: 'luna', text: "Hello! I am Luna — an advanced autonomous AI operating system and intelligent workstation companion. All core systems are online and running at peak performance. What are we conquering today?", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}), provider: 'auto' }
     ];
   });
 
@@ -812,6 +907,20 @@ export default function App() {
     }
   };
 
+  // Replay speech for chat message
+  const handleReplayAudio = async (text: string, idx: number) => {
+    try {
+      setPlayingMsgIdx(idx);
+      // Clean markdown bold, backticks, and code blocks before speaking
+      const clean = text.replace(/```[\s\S]*?```/g, '').replace(/[*_#`~]/g, '').trim();
+      await speakText(clean || text);
+    } catch (e) {
+      console.error("Audio replay error:", e);
+    } finally {
+      setPlayingMsgIdx(null);
+    }
+  };
+
   // Dispatch activity events
   const pushActivity = (text: string, type: ActivityEvent['type']) => {
     const newEvt: ActivityEvent = {
@@ -878,7 +987,7 @@ export default function App() {
           cohereKey: settingsConfig.cohereKey,
           openaiKey: settingsConfig.openaiKey,
           modelSelection: settingsConfig.modelSelection,
-          activeProvider: settingsConfig.activeProvider || "groq",
+          activeProvider: settingsConfig.activeProvider || "auto",
           isLocalLlm: settingsConfig.isLocalLlm || false,
           localLlmUrl: settingsConfig.localLlmUrl || "http://localhost:11434",
           localLlmModel: settingsConfig.localLlmModel || "llama3",
@@ -938,7 +1047,12 @@ export default function App() {
       // Add assistant response in chat view
       setChatMessages(prev => [
         ...prev,
-        { sender: 'luna', text: data.speech, timestamp: new Date().toLocaleTimeString() }
+        { 
+          sender: 'luna', 
+          text: data.speech, 
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          provider: data.provider || settingsConfig.activeProvider || "auto"
+        }
       ]);
 
     } catch (err: any) {
@@ -948,6 +1062,15 @@ export default function App() {
       const fallbackMsg = "Oops, I had trouble reaching the main server. Let me process that locally for you!";
       setSpeechText(fallbackMsg);
       speakText(fallbackMsg);
+      setChatMessages(prev => [
+        ...prev,
+        { 
+          sender: 'luna', 
+          text: fallbackMsg, 
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          provider: "offline"
+        }
+      ]);
     }
   };
 
@@ -1669,7 +1792,11 @@ export default function App() {
                     {/* AI Model */}
                     <div className="flex justify-between items-center border-b border-slate-200/10 pb-2">
                       <span className="text-slate-400 font-mono text-[10px]">AI MODEL SPECS</span>
-                      <span className="font-mono text-[11px] font-medium text-purple-400 font-sans">Gemini 2.5 Flash</span>
+                      <span className="font-mono text-[11px] font-medium text-purple-400 font-sans">
+                        {settingsConfig.activeProvider === "auto"
+                          ? "Auto-Switch (Gemini / Groq)"
+                          : (settingsConfig.modelSelection || getProviderInfo(settingsConfig.activeProvider || "gemini").shortName)}
+                      </span>
                     </div>
 
                     {/* Uptime */}
@@ -2492,31 +2619,65 @@ export default function App() {
               }`}
             >
               {/* Chat Header */}
-              <div className={`border-b px-6 py-3.5 flex items-center justify-between ${
+              <div className={`border-b px-6 py-3.5 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap ${
                 isLight ? "bg-white/60 border-slate-200" : "bg-slate-900/40 border-slate-900/80"
               }`}>
-                <div className="flex items-center gap-2.5">
-                  <div className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
-                  <div>
-                    <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h2 className={`text-sm font-bold font-display ${isLight ? "text-slate-950" : "text-white"}`}>Neural Link Terminal</h2>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono font-medium flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping inline-block" />
-                        Gemini 3.5 Flash (~1.4s)
-                      </span>
+                      {(() => {
+                        const info = getProviderInfo(settingsConfig.activeProvider || "auto");
+                        return (
+                          <span className={`text-[10px] px-2.5 py-0.5 rounded-full border font-mono font-medium flex items-center gap-1.5 transition-all ${info.badgeClass}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${info.dotClass} animate-ping inline-block`} />
+                            <span>{info.label}</span>
+                            <span className="opacity-70">({info.speed})</span>
+                          </span>
+                        );
+                      })()}
                     </div>
                     <p className="text-[10px] text-slate-400 font-mono">ARCH LINUX IPC CORE • REAL-TIME ACCELERATION</p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Quick Provider Selector */}
+                  <select
+                    value={settingsConfig.activeProvider || "auto"}
+                    onChange={(e) => {
+                      const newP = e.target.value;
+                      const updated = { ...settingsConfig, activeProvider: newP };
+                      setSettingsConfig(updated);
+                      localStorage.setItem("settingsConfig", JSON.stringify(updated));
+                      pushTerminalLog(`Switched active AI engine to ${newP}.`, "info");
+                    }}
+                    className={`text-[11px] font-mono py-1 px-2 rounded-lg border outline-none transition-all cursor-pointer ${
+                      isLight 
+                        ? "bg-white border-slate-300 text-slate-700 hover:border-cyan-500 shadow-sm" 
+                        : "bg-slate-900/90 border-slate-800 text-slate-300 hover:border-cyan-500/50"
+                    }`}
+                    title="Switch Active AI Engine"
+                  >
+                    <option value="auto">⚡ Auto-Switch</option>
+                    <option value="gemini">🧠 Gemini Flash</option>
+                    <option value="groq">⚡ Groq Cloud</option>
+                    <option value="cerebras">⚡ Cerebras</option>
+                    <option value="openrouter">🌐 OpenRouter</option>
+                    <option value="github">🐙 GitHub Models</option>
+                    <option value="nvidia">🟢 NVIDIA NIM</option>
+                    <option value="openai">🤖 OpenAI</option>
+                    <option value="local">🖥️ Local Ollama</option>
+                  </select>
+
                   <button 
                     onClick={() => {
-                      setChatMessages([{ sender: 'luna', text: "LUNA Operating System chat interface initialized. Standard command syntax is supported.", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}) }]);
+                      setChatMessages([{ sender: 'luna', text: "LUNA Operating System chat interface initialized. Standard command syntax is supported.", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}), provider: settingsConfig.activeProvider || "auto" }]);
                       setChatHistory([]);
                       pushTerminalLog("Chat session cleared.", "system");
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       isLight ? "text-slate-600 hover:bg-slate-100 hover:text-red-500" : "text-slate-400 hover:bg-slate-800 hover:text-red-400"
                     }`}
                     title="Clear Chat"
@@ -2526,11 +2687,11 @@ export default function App() {
                   </button>
                   <button 
                     onClick={() => {
-                      setChatMessages([{ sender: 'luna', text: "New session started. Luna OS core initialized and standing by. What are we conquering today?", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}) }]);
+                      setChatMessages([{ sender: 'luna', text: "New session started. Luna OS core initialized and standing by. What are we conquering today?", timestamp: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'}), provider: settingsConfig.activeProvider || "auto" }]);
                       setChatHistory([]);
                       pushTerminalLog("New chat session started.", "system");
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       isLight ? "bg-slate-900 text-white hover:bg-slate-800" : "bg-white text-slate-900 hover:bg-slate-200"
                     }`}
                   >
@@ -2585,28 +2746,46 @@ export default function App() {
                           ? 'bg-white/90 border-slate-200 text-slate-850 rounded-tl-none'
                           : 'bg-slate-900/90 border-slate-800/90 text-slate-200 rounded-tl-none'
                     }`}>
-                      {/* Copy message button */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(msg.text);
-                          setCopiedIndex(idx);
-                          setTimeout(() => setCopiedIndex(null), 1800);
-                        }}
-                        className={`absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-md text-[10px] cursor-pointer ${
-                          isLight ? "bg-slate-100 text-slate-600 hover:bg-slate-200" : "bg-slate-800/90 text-slate-400 hover:text-white"
-                        }`}
-                        title="Copy message text"
-                      >
-                        {copiedIndex === idx ? (
-                          <span className="flex items-center gap-1 text-emerald-400"><Check className="w-3 h-3" /> Copied</span>
-                        ) : (
-                          <Copy className="w-3 h-3" />
+                      {/* Action buttons (Audio Replay & Copy) */}
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+                        {msg.sender === 'luna' && (
+                          <button
+                            type="button"
+                            onClick={() => handleReplayAudio(msg.text, idx)}
+                            className={`p-1 rounded-md text-[10px] cursor-pointer transition-all ${
+                              playingMsgIdx === idx
+                                ? "bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 animate-pulse"
+                                : isLight 
+                                  ? "bg-slate-100 text-slate-600 hover:bg-cyan-50 hover:text-cyan-600" 
+                                  : "bg-slate-800/90 text-slate-400 hover:text-cyan-300"
+                            }`}
+                            title="Replay Voice (TTS)"
+                          >
+                            <Volume2 className={`w-3.5 h-3.5 ${playingMsgIdx === idx ? "text-cyan-400 animate-pulse" : ""}`} />
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(msg.text);
+                            setCopiedIndex(idx);
+                            setTimeout(() => setCopiedIndex(null), 1800);
+                          }}
+                          className={`p-1 rounded-md text-[10px] cursor-pointer ${
+                            isLight ? "bg-slate-100 text-slate-600 hover:bg-slate-200" : "bg-slate-800/90 text-slate-400 hover:text-white"
+                          }`}
+                          title="Copy message text"
+                        >
+                          {copiedIndex === idx ? (
+                            <span className="flex items-center gap-1 text-emerald-400"><Check className="w-3 h-3" /> Copied</span>
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
 
                       {/* Message Content with Code Block and Markdown Rendering */}
-                      <div className="pr-6">
+                      <div className="pr-12">
                         {msg.text.includes("```") ? (
                           msg.text.split(/(```[\s\S]*?```)/g).map((chunk, cIdx) => {
                             if (chunk.startsWith("```") && chunk.endsWith("```")) {
@@ -2639,7 +2818,17 @@ export default function App() {
                         )}
                       </div>
 
-                      <span className="text-[9px] text-slate-400 font-mono block mt-1.5 text-right">{msg.timestamp}</span>
+                      <div className="flex items-center justify-between mt-2 pt-1 border-t border-slate-700/10 text-[9px] text-slate-400 font-mono">
+                        {msg.sender === 'luna' ? (
+                          <span className="flex items-center gap-1 text-cyan-400/80">
+                            <Sparkles className="w-2.5 h-2.5" />
+                            {msg.provider ? (msg.provider === 'gemini' ? 'Gemini Flash' : msg.provider === 'groq' ? 'Groq Llama' : msg.provider === 'cerebras' ? 'Cerebras' : msg.provider) : (settingsConfig.activeProvider === 'auto' ? 'Auto-Switch' : settingsConfig.activeProvider || 'Luna OS')}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <span>{msg.timestamp}</span>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -2654,7 +2843,9 @@ export default function App() {
                           <span className="h-2 w-2 rounded-full bg-cyan-400 animate-bounce" style={{animationDelay: '150ms'}} />
                           <span className="h-2 w-2 rounded-full bg-cyan-400 animate-bounce" style={{animationDelay: '300ms'}} />
                         </div>
-                        <span className="text-cyan-400 font-mono text-[10px] font-medium">Luna is thinking via Gemini 3.5 Flash...</span>
+                        <span className="text-cyan-400 font-mono text-[10px] font-medium">
+                          Luna is thinking via {getProviderInfo(settingsConfig.activeProvider || "auto").label}...
+                        </span>
                       </div>
                     </div>
                   </div>

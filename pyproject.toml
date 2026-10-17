@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "luna-ai"
-version = "2.1.0"
+version = "2.2.0"
 description = "Autonomous Personal AI Operating System & Desktop Assistant for Arch Linux"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -60,6 +60,8 @@ dependencies = [
     "rich>=13.0.0",
     "httpx>=0.25.0",
     "websockets>=12.0",
+    "qrcode>=7.4.2",
+    "pillow>=10.0.0",
 ]
 
 [project.optional-dependencies]
@@ -83,7 +85,7 @@ luna-ai = "luna_desktop:launch_native_qt_app"
 luna-cli = "luna_cli_enhanced:main"
 
 [tool.setuptools]
-packages = ["backend", "backend.agents", "backend.api", "backend.core", "backend.memory", "backend.providers", "backend.tools", "backend.voice", "backend.config"]
+packages = ["backend", "backend.agents", "backend.api", "backend.core", "backend.memory", "backend.providers", "backend.tools", "backend.voice", "backend.config", "scripts"]
 
 [tool.black]
 line-length = 100

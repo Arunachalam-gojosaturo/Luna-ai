@@ -63,6 +63,18 @@ class LunaBrain:
         
         chat_history_db.add_message(session_id, "user", user_input)
 
+        # 0. Check Tony Stark Desktop & Hyprland Macro Commands
+        try:
+            from backend.agents.macro_agent import macro_agent
+            macro_res = await macro_agent.execute_if_macro(user_input)
+            if macro_res:
+                chat_history_db.add_message(session_id, "assistant", macro_res.get("speech", ""))
+                await long_term_memory.save_interaction(session_id, "user", user_input)
+                await long_term_memory.save_interaction(session_id, "assistant", macro_res.get("speech", ""))
+                return macro_res
+        except Exception as macro_err:
+            print(f"[BRAIN] Macro execution error: {macro_err}")
+
         # 1. Gather Context & 2. Memory Retrieval concurrently
         try:
             os_context, past_memories = await asyncio.gather(

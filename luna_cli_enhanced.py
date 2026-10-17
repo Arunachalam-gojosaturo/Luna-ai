@@ -221,6 +221,12 @@ class LunaCliEnhanced:
                 aliases=["mem"],
                 category="memory"
             ),
+            "mobile": CLICommand(
+                name="mobile",
+                description="Show Mobile Port URL, QR code and remote controller",
+                aliases=["phone", "remote", "port"],
+                category="system"
+            ),
             "exit": CLICommand(
                 name="exit",
                 description="Exit Luna CLI",
@@ -228,6 +234,7 @@ class LunaCliEnhanced:
                 category="system"
             ),
         }
+
     
     def _format_header(self, text: str) -> str:
         """Format section header"""
@@ -331,6 +338,38 @@ class LunaCliEnhanced:
                     return
         except (EOFError, KeyboardInterrupt):
             pass
+
+    async def handle_mobile(self) -> None:
+        """Handle mobile port command and print QR code"""
+        try:
+            from backend.api.mobile_portal import get_local_ip
+            ip = get_local_ip()
+        except Exception:
+            ip = "127.0.0.1"
+            
+        mobile_url = f"http://{ip}:3000/mobile"
+        vite_url = f"http://{ip}:5173"
+        apk_url = f"http://{ip}:3000/download/luna.apk"
+        print(self._format_header("Luna Mobile Port & Remote Control"))
+        print(f"  {Colors.BRIGHT_GREEN}● Host IP:{Colors.RESET}       {ip}")
+        print(f"  {Colors.BRIGHT_CYAN}● Mobile URL:{Colors.RESET}    {mobile_url}")
+        print(f"  {Colors.BRIGHT_YELLOW}● Web Deck URL:{Colors.RESET}  {vite_url}")
+        print(f"  {Colors.BRIGHT_MAGENTA}● Download APK:{Colors.RESET}  {apk_url}")
+        print(f"\n{Colors.DIM}Scan this QR code with your phone camera (connect to same Wi-Fi/Hotspot):{Colors.RESET}\n")
+        try:
+            import qrcode
+            qr = qrcode.QRCode()
+            qr.add_data(mobile_url)
+            qr.print_ascii(invert=True)
+        except Exception as e:
+            print(f"  {Colors.RED}QR display error: {e}{Colors.RESET}")
+        print(f"\n{Colors.BRIGHT_MAGENTA}Features on Mobile:{Colors.RESET}")
+        print("  • Voice & Text AI Chat (Speaks on phone or PC)")
+        print("  • PC Quick Controls (Lock PC, Sleep, Media, Apps)")
+        print("  • Workstation Bash Terminal Runner")
+        print("  • Live CPU, RAM & Disk Telemetry")
+        print(f"  • Install via USB: {Colors.DIM}adb install -r mobile_app/LunaController.apk{Colors.RESET}\n")
+
     
     async def process_local_command(self, cmd: str) -> bool:
         """Process local CLI commands, return True if handled locally"""
@@ -351,11 +390,14 @@ class LunaCliEnhanced:
                     await self.handle_memory()
                 elif cmd_name == "model":
                     await self.handle_model()
+                elif cmd_name == "mobile":
+                    await self.handle_mobile()
                 elif cmd_name == "exit":
                     return False
                 return True
         
         return False
+
     
     async def listen_ws(self) -> None:
         """Listen for WebSocket events"""

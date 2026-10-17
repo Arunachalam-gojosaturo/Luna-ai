@@ -30,3 +30,5 @@ typer
 rich
 httpx
 websockets
+qrcode
+pillow

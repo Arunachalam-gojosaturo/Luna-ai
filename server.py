@@ -139,6 +139,18 @@ class CommandRequest(BaseModel):
 @app.post("/api/luna/command")
 async def luna_command(req: CommandRequest):
     command = req.command
+
+    # Check Tony Stark Desktop & Hyprland Macro Commands
+    try:
+        from backend.agents.macro_agent import macro_agent
+        macro_res = await macro_agent.execute_if_macro(command)
+        if macro_res:
+            save_message('user', command)
+            save_message('assistant', macro_res.get("speech", ""))
+            return macro_res
+    except Exception as macro_err:
+        print(f"[SERVER] Macro execution error: {macro_err}")
+
     import platform
     os_name = platform.system()
     open_cmd = "start" if os_name == "Windows" else ("open" if os_name == "Darwin" else "xdg-open")
@@ -404,6 +416,16 @@ async def stt(audio: UploadFile = File(...)):
         if os.path.exists(tmp_in): os.remove(tmp_in)
         if os.path.exists(tmp_out): os.remove(tmp_out)
 
+from backend.api.mobile_portal import router as mobile_router
+app.include_router(mobile_router)
+app.include_router(mobile_router, prefix="/api")
+
+from fastapi.staticfiles import StaticFiles
+if os.path.exists("public/assets"):
+    app.mount("/assets", StaticFiles(directory="public/assets"), name="assets")
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("server:app", host="0.0.0.0", port=3000, reload=True)
+
+
