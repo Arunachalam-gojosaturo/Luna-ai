@@ -257,7 +257,7 @@ export default function HealthHub({
               {Array.from({ length: 8 }).map((_, i) => (
                 <div
                   key={i}
-                  onClick={() => setWaterCups(Math.max(i + 1, waterCups === i + 1 ? i : i + 1))}
+                  onClick={() => setWaterCups(waterCups === i + 1 ? i : i + 1)}
                   className={`h-7 flex-1 border rounded-lg cursor-pointer transition-all flex items-center justify-center ${
                     i < waterCups 
                       ? (isLight ? 'bg-cyan-50 border-cyan-200 text-cyan-600 shadow-[0_0_10px_rgba(34,211,238,0.2)]' : 'bg-cyan-950/40 border-cyan-800/40 text-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.1)]') 

@@ -46,7 +46,7 @@ class LunaBrainV2:
 
         # 4. Planning Engine
         plan = planner_engine.generate_plan(command, intent, reasoning_depth)
-        plan_str = "\\n".join([f"{i+1}. {step}" for i, step in enumerate(plan)])
+        plan_str = "\n".join([f"{i+1}. {step}" for i, step in enumerate(plan)])
 
         # 5. Agent Execution & Tool Selection (Orchestration)
         execution_results = await executor_engine.execute_plan(plan, intent, command)
@@ -96,14 +96,17 @@ User command: "{command}"
             
         # 7. Streaming Response (Provider Routing)
         result_json = await self.provider.generate_response(messages, req)
-        
+        if not isinstance(result_json, dict):
+            result_json = {"state": "Speaking", "speech": str(result_json or ""), "action": "NONE", "sysCommand": "", "logs": []}
+
         # Override the LLM action if our executor confidently generated one
         if execution_results['action'] != "NONE" and result_json.get("action") == "NONE":
             result_json["action"] = execution_results['action']
             result_json["sysCommand"] = execution_results['sysCommand']
-            
+
         # Merge logs
-        result_json["logs"] = result_json.get("logs", []) + execution_results['logs']
+        existing_logs = result_json.get("logs")
+        result_json["logs"] = (existing_logs if isinstance(existing_logs, list) else []) + execution_results['logs']
 
         # Ensure Luna's awesome self-introduction on greetings without user name
         cmd_strip = command.strip().lower()

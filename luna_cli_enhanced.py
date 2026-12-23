@@ -154,7 +154,7 @@ class BootAnimation:
             print(f" {Colors.GREEN}✓{Colors.RESET}")
         
         print(f"\n{Colors.BRIGHT_MAGENTA}{'='*60}{Colors.RESET}\n")
-        print(f"{Colors.BRIGHT_GREEN}Luna AI CLI v2.1.0 Ready!{Colors.RESET}")
+        print(f"{Colors.BRIGHT_GREEN}Luna AI CLI v2.2.0 Ready!{Colors.RESET}")
         print(f"{Colors.DIM}Type 'help' for available commands or 'exit' to quit.{Colors.RESET}\n")
 
 
@@ -368,14 +368,15 @@ class LunaCliEnhanced:
         print("  • PC Quick Controls (Lock PC, Sleep, Media, Apps)")
         print("  • Workstation Bash Terminal Runner")
         print("  • Live CPU, RAM & Disk Telemetry")
-        print(f"  • Install via USB: {Colors.DIM}adb install -r mobile_app/LunaController.apk{Colors.RESET}\n")
+        print(f"  • Install via USB: {Colors.DIM}adb install -r public/LunaController.apk{Colors.RESET}\n")
 
-    
     async def process_local_command(self, cmd: str) -> bool:
         """Process local CLI commands, return True if handled locally"""
-        cmd_lower = cmd.strip().lower().split()[0]
-        
-        # Check command and aliases
+        parts = cmd.strip().lower().split()
+        if not parts:
+            return False
+        cmd_lower = parts[0]
+
         for cmd_name, cmd_obj in self.commands.items():
             if cmd_lower == cmd_name or cmd_lower in cmd_obj.aliases:
                 if cmd_name == "help":
@@ -392,10 +393,13 @@ class LunaCliEnhanced:
                     await self.handle_model()
                 elif cmd_name == "mobile":
                     await self.handle_mobile()
+                elif cmd_name == "voice":
+                    print(f"{Colors.YELLOW}Voice mode: use the Luna AI desktop window or run `luna-hypr --voice`.{Colors.RESET}")
                 elif cmd_name == "exit":
-                    return False
+                    self.running = False
+                    return True
                 return True
-        
+
         return False
 
     
@@ -514,14 +518,14 @@ class LunaCliEnhanced:
         try:
             while self.running:
                 try:
-                    cmd = await asyncio.to_thread(input, self._format_command_prompt().strip() + " > ")
-                    
+                    cmd = await asyncio.to_thread(input, self._format_command_prompt())
+
                     if not cmd.strip():
                         continue
-                    
+
                     # Try to handle as local command
                     if await self.process_local_command(cmd):
-                        if cmd.strip().lower() in ["exit", "quit", "q"]:
+                        if not self.running or cmd.strip().lower() in ["exit", "quit", "q"]:
                             self.running = False
                             break
                         continue
@@ -538,6 +542,10 @@ class LunaCliEnhanced:
         finally:
             self.running = False
             ws_task.cancel()
+            try:
+                await ws_task
+            except (asyncio.CancelledError, Exception):
+                pass
             
             # Print final stats
             print(f"\n{self._format_header('Session Summary')}")
@@ -549,12 +557,13 @@ class LunaCliEnhanced:
 
 
 async def main():
-    """Entry point"""
+    """Async entry point"""
     cli = LunaCliEnhanced()
     await cli.main()
 
 
-if __name__ == "__main__":
+def cli_entrypoint():
+    """Synchronous console_scripts entry point for pyproject.toml."""
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
@@ -563,3 +572,7 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"{Colors.RED}Fatal error: {e}{Colors.RESET}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli_entrypoint()

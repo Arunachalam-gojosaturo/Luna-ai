@@ -11,13 +11,14 @@ import re
 import psutil
 from fastapi import FastAPI, Request, File, UploadFile
 from fastapi.responses import JSONResponse, Response, FileResponse
-from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
-import speech_recognition as sr
-from pydub import AudioSegment
-import edge_tts
 from google import genai
 from pydantic import BaseModel
+from contextlib import closing
+from typing import Any
+from backend.config.paths import get_database_path, get_log_dir
+from backend.voice.tts import detect_audio_format, generate_tts
+from backend.voice.stt import transcribe_audio
 
 load_dotenv()
 
@@ -30,57 +31,57 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-DB_PATH = "luna_memory.db"
-AUDIT_LOG_PATH = "audit.log"
+DB_PATH = str(get_database_path().parent / "luna_memory.db")
+AUDIT_LOG_PATH = str(get_log_dir() / "server_audit.log")
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     return conn
 
 # Init DB
 def init_db():
-    conn = get_db()
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS conversation_memory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-            role TEXT,
-            content TEXT,
-            embedding BLOB
-        )
-    ''')
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS system_goals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            goal TEXT,
-            status TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    conn.commit()
-    conn.close()
+    with closing(get_db()) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS conversation_memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                role TEXT,
+                content TEXT,
+                embedding BLOB
+            )
+        ''')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS system_goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                goal TEXT,
+                status TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        conn.commit()
 
 init_db()
 
 def append_audit_log(command, intent, sys_command, privilege):
     timestamp = datetime.datetime.now().isoformat()
     log_entry = f"[{timestamp}] INTENT: {intent} | PRIVILEGE: {privilege} | CMD: {command} | EXEC: {sys_command}\n"
-    with open(AUDIT_LOG_PATH, "a") as f:
-        f.write(log_entry)
+    try:
+        with open(AUDIT_LOG_PATH, "a") as f:
+            f.write(log_entry)
+    except Exception:
+        pass
 
 def save_message(role, content):
-    conn = get_db()
-    conn.execute("INSERT INTO conversation_memory (role, content) VALUES (?, ?)", (role, content))
-    conn.commit()
-    conn.close()
+    with closing(get_db()) as conn:
+        conn.execute("INSERT INTO conversation_memory (role, content) VALUES (?, ?)", (role, content))
+        conn.commit()
 
 def get_recent_context(limit=10):
-    conn = get_db()
-    cur = conn.execute("SELECT role, content FROM conversation_memory ORDER BY id DESC LIMIT ?", (limit,))
-    rows = cur.fetchall()
-    conn.close()
+    with closing(get_db()) as conn:
+        cur = conn.execute("SELECT role, content FROM conversation_memory ORDER BY id DESC LIMIT ?", (limit,))
+        rows = cur.fetchall()
     return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
 
 def validate_command(command: str):
@@ -181,9 +182,9 @@ Ensure the output is strictly valid JSON conforming exactly to the schema.
 User command: "{command}"
 """
     recent_memory = get_recent_context(10)
-    memory_str = "\\n".join([f"{m['role'].upper()}: {m['content']}" for m in recent_memory])
+    memory_str = "\n".join([f"{m['role'].upper()}: {m['content']}" for m in recent_memory])
     if memory_str:
-        system_prompt += f"\\nRecent History:\\n{memory_str}"
+        system_prompt += f"\nRecent History:\n{memory_str}"
         
     messages = [{"role": "system", "content": system_prompt}]
     for msg in req.history:
@@ -193,28 +194,42 @@ User command: "{command}"
     result_json = None
     
     if req.openaiKey:
-        headers = {"Authorization": f"Bearer {req.openaiKey}", "Content-Type": "application/json"}
-        data = {
-            "model": req.modelSelection or "gpt-4o-mini",
-            "messages": messages,
-            "response_format": {"type": "json_object"},
-            "temperature": 0.3
-        }
-        res = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=data)
-        if res.ok:
-            result_json = json.loads(res.json()["choices"][0]["message"]["content"].strip())
-            
+        try:
+            headers = {"Authorization": f"Bearer {req.openaiKey}", "Content-Type": "application/json"}
+            data = {
+                "model": req.modelSelection or "gpt-4o-mini",
+                "messages": messages,
+                "response_format": {"type": "json_object"},
+                "temperature": 0.3
+            }
+            res = await asyncio.to_thread(
+                requests.post, "https://api.openai.com/v1/chat/completions", headers=headers, json=data, timeout=20
+            )
+            if res.ok:
+                parsed = json.loads(res.json()["choices"][0]["message"]["content"].strip())
+                if isinstance(parsed, dict):
+                    result_json = parsed
+        except Exception as oai_err:
+            print("OpenAI error:", oai_err)
+
     if not result_json and req.groqKey:
-        headers = {"Authorization": f"Bearer {req.groqKey}", "Content-Type": "application/json"}
-        data = {
-            "model": req.modelSelection or "llama3-70b-8192",
-            "messages": messages,
-            "response_format": {"type": "json_object"},
-            "temperature": 0.2
-        }
-        res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=data)
-        if res.ok:
-            result_json = json.loads(res.json()["choices"][0]["message"]["content"].strip())
+        try:
+            headers = {"Authorization": f"Bearer {req.groqKey}", "Content-Type": "application/json"}
+            data = {
+                "model": req.modelSelection or "llama-3.3-70b-versatile",
+                "messages": messages,
+                "response_format": {"type": "json_object"},
+                "temperature": 0.2
+            }
+            res = await asyncio.to_thread(
+                requests.post, "https://api.groq.com/openai/v1/chat/completions", headers=headers, json=data, timeout=20
+            )
+            if res.ok:
+                parsed = json.loads(res.json()["choices"][0]["message"]["content"].strip())
+                if isinstance(parsed, dict):
+                    result_json = parsed
+        except Exception as g_err:
+            print("Groq error:", g_err)
             
     if not result_json and os.getenv("GEMINI_API_KEY"):
         try:
@@ -382,39 +397,16 @@ def apply_arunachalam_pronunciation(text: str) -> str:
     res = re.sub(r"\bArunachalam\b", "Aru-naa-cha-lam", res, flags=re.IGNORECASE)
     return res
 
-from backend.voice.tts import generate_tts
-
 @app.post("/api/tts")
 async def tts(req: TTSRequest):
     audio_data = await generate_tts(req)
-    media_type = "audio/wav" if getattr(req, "provider", "edge") in ["kokoro", "offline"] else "audio/mpeg"
+    media_type, _ = detect_audio_format(audio_data)
     return Response(content=audio_data, media_type=media_type)
 
 @app.post("/api/stt")
 async def stt(audio: UploadFile = File(...)):
-    # Save uploaded file
-    tmp_in = f".stt-tmp-in-{uuid.uuid4().hex}.webm"
-    tmp_out = f".stt-tmp-out-{uuid.uuid4().hex}.wav"
-    try:
-        with open(tmp_in, "wb") as f:
-            f.write(await audio.read())
-            
-        # Convert to wav using pydub
-        audio_seg = AudioSegment.from_file(tmp_in)
-        audio_seg.export(tmp_out, format="wav")
-        
-        # Recognize
-        recognizer = sr.Recognizer()
-        with sr.AudioFile(tmp_out) as source:
-            audio_data = recognizer.record(source)
-            text = recognizer.recognize_google(audio_data)
-            
-        return {"transcript": text}
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
-    finally:
-        if os.path.exists(tmp_in): os.remove(tmp_in)
-        if os.path.exists(tmp_out): os.remove(tmp_out)
+    text = await transcribe_audio(audio)
+    return {"transcript": text}
 
 from backend.api.mobile_portal import router as mobile_router
 app.include_router(mobile_router)

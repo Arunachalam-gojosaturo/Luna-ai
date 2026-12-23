@@ -1,3 +1,4 @@
+import re
 from typing import List, Dict, Any
 from pydantic import BaseModel
 
@@ -15,23 +16,23 @@ class DecisionEngine:
         self.deep_keywords = ["debug", "architect", "code", "workflow", "optimize"]
     def determine_reasoning_depth(self, command: str) -> str:
         cmd_lower = command.lower()
-        if any(word in cmd_lower for word in self.fast_keywords) and len(command.split()) < 5:
+        if any(re.search(rf"\b{re.escape(word)}\b", cmd_lower) for word in self.fast_keywords) and len(command.split()) < 5:
             return "fast"
-        elif any(word in cmd_lower for word in self.deep_keywords):
+        elif any(re.search(rf"\b{re.escape(word)}\b", cmd_lower) for word in self.deep_keywords):
             return "deep"
         return "medium"
 
     def detect_intent(self, command: str) -> str:
         cmd = command.lower()
-        if "open" in cmd or ("search" in cmd and "http" in cmd):
+        if re.search(r"\bopen\b", cmd) or ("search" in cmd and "http" in cmd):
             return "BROWSER_ACTION"
-        elif "install" in cmd or "update" in cmd or "pacman" in cmd or "yay" in cmd:
+        elif any(re.search(rf"\b{w}\b", cmd) for w in ("install", "update", "pacman", "yay")):
             return "SYSTEM_MANAGEMENT"
-        elif "git" in cmd or "commit" in cmd or "push" in cmd:
+        elif any(re.search(rf"\b{w}\b", cmd) for w in ("git", "commit", "push")):
             return "GITHUB_ACTION"
-        elif "play" in cmd or "pause" in cmd or "spotify" in cmd or "youtube" in cmd:
+        elif any(re.search(rf"\b{w}\b", cmd) for w in ("play", "pause", "spotify", "youtube")):
             return "MEDIA_ACTION"
-        elif "file" in cmd or "directory" in cmd or "folder" in cmd or "read" in cmd:
+        elif any(re.search(rf"\b{w}\b", cmd) for w in ("file", "directory", "folder", "read")):
             return "FILE_OPERATION"
         return "GENERAL_CHAT"
 

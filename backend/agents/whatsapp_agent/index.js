@@ -9,9 +9,11 @@ const AUTH_DIR = path.join(__dirname, 'auth_info_baileys');
 const QR_PATH = path.join(__dirname, 'qr.png');
 const QR_TXT_PATH = path.join(__dirname, 'qr_base64.txt');
 
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
+const crypto = require('crypto');
 const util = require('util');
 const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 
 const chatHistories = {};
 
@@ -39,9 +41,11 @@ async function connectToWhatsApp() {
         }
 
         if (connection === 'close') {
-            const shouldReconnect = lastDisconnect.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            const isDnsErr = lastDisconnect.error?.message?.includes('EAI_AGAIN') || false;
-            console.log('Connection closed due to', lastDisconnect.error?.message || lastDisconnect.error, ', reconnecting:', shouldReconnect);
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const errMsg = lastDisconnect?.error?.message || lastDisconnect?.error || 'unknown';
+            const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+            const isDnsErr = String(errMsg).includes('EAI_AGAIN');
+            console.log('Connection closed due to', errMsg, ', reconnecting:', shouldReconnect);
             const retryDelay = isDnsErr ? 6000 : 3000;
             if (shouldReconnect) {
                 setTimeout(connectToWhatsApp, retryDelay);
@@ -144,7 +148,7 @@ async function connectToWhatsApp() {
                             const macroScript = path.join(rootDir, 'scripts', 'luna_macro.py');
                             const venvPy = path.join(rootDir, 'venv', 'bin', 'python');
                             const pyExec = fs.existsSync(venvPy) ? venvPy : 'python3';
-                            const { stdout } = await execPromise(`"${pyExec}" "${macroScript}" "${text.replace(/"/g, '\\"')}"`);
+                            const { stdout } = await execFilePromise(pyExec, [macroScript, text], { timeout: 15000 });
                             if (stdout && stdout.trim().startsWith('{')) {
                                 data = JSON.parse(stdout);
                             }
@@ -186,17 +190,19 @@ async function connectToWhatsApp() {
                                 text: textForTts,
                                 provider: 'edge',
                                 voiceId: 'en-US-AriaNeural'
-                            }, { responseType: 'arraybuffer' });
+                            }, { responseType: 'arraybuffer', timeout: 25000 });
 
-                            const timestamp = Date.now();
-                            const mp3Path = path.join(__dirname, `reply_${timestamp}.mp3`);
-                            const oggPath = path.join(__dirname, `reply_${timestamp}.ogg`);
-                            fs.writeFileSync(mp3Path, ttsResponse.data);
+                            const audioBuf = Buffer.from(ttsResponse.data);
+                            const isWav = audioBuf.length >= 12 && audioBuf.slice(0, 4).toString() === 'RIFF' && audioBuf.slice(8, 12).toString() === 'WAVE';
+                            const id = crypto.randomUUID();
+                            const srcPath = path.join(__dirname, `reply_${id}.${isWav ? 'wav' : 'mp3'}`);
+                            const oggPath = path.join(__dirname, `reply_${id}.ogg`);
+                            fs.writeFileSync(srcPath, audioBuf);
 
-                            // Convert MP3 to WhatsApp-compliant Opus OGG so audio plays properly on receiver
+                            // Convert audio to WhatsApp-compliant Opus OGG so audio plays properly on receiver
                             let voiceSent = false;
                             try {
-                                await execPromise(`ffmpeg -y -i "${mp3Path}" -c:a libopus -b:a 32k -vbr on "${oggPath}"`);
+                                await execFilePromise('ffmpeg', ['-y', '-i', srcPath, '-c:a', 'libopus', '-b:a', '32k', '-vbr', 'on', oggPath], { timeout: 20000 });
                                 if (fs.existsSync(oggPath) && fs.statSync(oggPath).size > 0) {
                                     await sock.sendMessage(jid, {
                                         audio: { url: oggPath },
@@ -209,11 +215,11 @@ async function connectToWhatsApp() {
                                 console.warn("[WhatsApp] FFmpeg Opus conversion note:", convErr.message);
                             }
 
-                            // Fallback: send standard MP3 audio without PTT if ffmpeg failed
+                            // Fallback: send original audio without PTT if ffmpeg failed
                             if (!voiceSent) {
                                 await sock.sendMessage(jid, {
-                                    audio: { url: mp3Path },
-                                    mimetype: 'audio/mpeg',
+                                    audio: { url: srcPath },
+                                    mimetype: isWav ? 'audio/wav' : 'audio/mpeg',
                                     ptt: false
                                 }, { quoted: msg });
                             }
@@ -221,7 +227,7 @@ async function connectToWhatsApp() {
                             // Clean up temporary audio files
                             setTimeout(() => {
                                 try {
-                                    if (fs.existsSync(mp3Path)) fs.unlinkSync(mp3Path);
+                                    if (fs.existsSync(srcPath)) fs.unlinkSync(srcPath);
                                     if (fs.existsSync(oggPath)) fs.unlinkSync(oggPath);
                                 } catch (e) {}
                             }, 8000);

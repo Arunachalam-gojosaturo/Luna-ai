@@ -104,7 +104,10 @@ export default function GithubMonitor({
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(`http://localhost:3000/api/agents/github/repos?token=${encodeURIComponent(authToken)}`);
+      const response = await fetch("http://localhost:3000/api/agents/github/repos", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (data.status === "success") {
         setRepos(data.repos);
@@ -124,7 +127,10 @@ export default function GithubMonitor({
   const fetchUserProfile = async (authToken: string) => {
     setProfileLoading(true);
     try {
-      const response = await fetch(`http://localhost:3000/api/agents/github/profile?token=${encodeURIComponent(authToken)}`);
+      const response = await fetch("http://localhost:3000/api/agents/github/profile", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (data.status === "success") {
         setProfile(data.profile);
@@ -138,21 +144,28 @@ export default function GithubMonitor({
     }
   };
 
-  const fetchRepoDetails = async (repo: Repo) => {
+  const fetchRepoDetails = async (repo: Repo, signal?: AbortSignal) => {
     setDetailsLoading(true);
     const [owner, repoName] = repo.full_name.split("/");
     try {
       const response = await fetch(
-        `http://localhost:3000/api/agents/github/repo_details?token=${encodeURIComponent(token)}&owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repoName)}`
+        `http://localhost:3000/api/agents/github/repo_details?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repoName)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        }
       );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (data.status === "success") {
         setDetails(data.details);
       } else {
         console.error("Failed to load details:", data.message);
       }
-    } catch (e) {
-      console.error("Error loading details:", e);
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        console.error("Error loading details:", e);
+      }
     } finally {
       setDetailsLoading(false);
     }
@@ -164,8 +177,12 @@ export default function GithubMonitor({
     const [owner, repoName] = selectedRepo.full_name.split("/");
     try {
       const response = await fetch(
-        `http://localhost:3000/api/agents/github/repo_extended?token=${encodeURIComponent(token)}&owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repoName)}`
+        `http://localhost:3000/api/agents/github/repo_extended?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repoName)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
       );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (data.status === "success") {
         setExtendedDetails(data.extended);
@@ -190,12 +207,13 @@ export default function GithubMonitor({
   }, [token]);
 
   useEffect(() => {
-    if (selectedRepo) {
-      fetchRepoDetails(selectedRepo);
-      setExtendedDetails(null);
-      setShowExtended(false);
-    }
-  }, [selectedRepo]);
+    if (!selectedRepo || !token) return;
+    const controller = new AbortController();
+    fetchRepoDetails(selectedRepo, controller.signal);
+    setExtendedDetails(null);
+    setShowExtended(false);
+    return () => controller.abort();
+  }, [selectedRepo, token]);
 
   const handleConnect = () => {
     if (inputToken.trim()) {

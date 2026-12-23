@@ -7,62 +7,72 @@ Renders a 100% native Arch Linux desktop application window with zero browser ch
 import os
 import sys
 import time
+import signal
 import socket
 import subprocess
 import shutil
 from pathlib import Path
 
-os.environ["QT_WEBENGINE_CHROMIUM_FLAGS"] = "--no-sandbox --autoplay-policy=no-user-gesture-required --enable-features=NetworkService,NetworkServiceInProcess"
+os.environ.setdefault(
+    "QT_WEBENGINE_CHROMIUM_FLAGS",
+    "--autoplay-policy=no-user-gesture-required --enable-features=NetworkService,NetworkServiceInProcess",
+)
 
 BASE_DIR = Path(__file__).parent.resolve()
+LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "luna-ai" / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-def get_python_exe():
-    venv_py = BASE_DIR / "venv" / "bin" / "python"
-    if venv_py.exists():
-        return str(venv_py)
-    return sys.executable
 
-def get_uvicorn_cmd():
-    venv_uv = BASE_DIR / "venv" / "bin" / "uvicorn"
-    if venv_uv.exists():
-        return [str(venv_uv)]
-    uv_bin = shutil.which("uvicorn")
-    if uv_bin:
-        return [uv_bin]
-    return [get_python_exe(), "-m", "uvicorn"]
-
-def is_port_open(host: str, port: int) -> bool:
+def _terminate_proc_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
     try:
-        with socket.create_connection((host, port), timeout=1):
-            return True
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        proc.wait(timeout=4)
     except Exception:
-        return False
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
 
 def ensure_services():
     processes = []
-    
+    log_handles = []
+
     # 1. Start FastAPI Backend on port 3000 if not running
     if not is_port_open("127.0.0.1", 3000):
         print("[Desktop Application] Starting FastAPI backend on http://127.0.0.1:3000 ...")
-        uv_cmd = get_uvicorn_cmd() + ["backend.main:app", "--host", "0.0.0.0", "--port", "3000"]
+        backend_log = open(LOG_DIR / "backend.log", "a", encoding="utf-8")
+        log_handles.append(backend_log)
+        host = os.environ.get("LUNA_HOST", "0.0.0.0")
+        uv_cmd = get_uvicorn_cmd() + ["backend.main:app", "--host", host, "--port", "3000"]
         proc_backend = subprocess.Popen(
             uv_cmd,
             cwd=str(BASE_DIR),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
+            stdout=backend_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         processes.append(proc_backend)
 
     # 2. Start Frontend Server on port 5173 if not running
     if not is_port_open("127.0.0.1", 5173):
+        frontend_log = open(LOG_DIR / "frontend.log", "a", encoding="utf-8")
+        log_handles.append(frontend_log)
         dist_dir = BASE_DIR / "dist"
         if dist_dir.exists() and (dist_dir / "index.html").exists():
             print("[Desktop Application] Serving production frontend on http://127.0.0.1:5173 ...")
             proc_frontend = subprocess.Popen(
-                [get_python_exe(), "-m", "http.server", "5173", "--directory", str(dist_dir)],
+                [get_python_exe(), "-m", "http.server", "5173", "--bind", "127.0.0.1", "--directory", str(dist_dir)],
                 cwd=str(BASE_DIR),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
+                stdout=frontend_log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
             processes.append(proc_frontend)
         else:
@@ -70,27 +80,38 @@ def ensure_services():
             proc_frontend = subprocess.Popen(
                 ["npx", "vite"],
                 cwd=str(BASE_DIR),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
+                stdout=frontend_log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
             processes.append(proc_frontend)
 
-    # Wait for both FastAPI backend & Vite frontend to become responsive
+    # Wait for both FastAPI backend & frontend to become responsive (detect early exit)
     print("[Desktop Application] Initializing Luna OS Core Services...")
+    ready = False
     for _ in range(40):
         if is_port_open("127.0.0.1", 3000) and is_port_open("127.0.0.1", 5173):
             print("[Desktop Application] Core Services Online!")
+            ready = True
             break
+        for p in processes:
+            if p.poll() is not None:
+                print(f"[Desktop Application] Warning: service (pid={p.pid}) exited early with code {p.returncode}. Check logs in {LOG_DIR}")
         time.sleep(0.5)
 
-    return processes
+    if not ready:
+        print(f"[Desktop Application] Timed out waiting for services. Logs: {LOG_DIR}")
+
+    return processes, log_handles
+
 
 def launch_native_qt_app():
-    procs = ensure_services()
+    procs, log_handles = ensure_services()
     url = "http://127.0.0.1:5173"
+    keep_services_alive = False
 
     print("[Desktop Application] Opening Luna AI Native Qt Application Window...")
-    
+
     try:
         from PyQt6.QtCore import QUrl
         from PyQt6.QtWidgets import QApplication, QMainWindow
@@ -113,14 +134,10 @@ def launch_native_qt_app():
             window.setWindowIcon(QIcon(icon_path))
 
         web_view = QWebEngineView()
-        
-        # Configure WebEngine Settings for full media, video playback, and local file permissions
+
         settings = web_view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.AllowRunningInsecureContent, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
 
@@ -131,16 +148,21 @@ def launch_native_qt_app():
         exit_code = app.exec()
     except Exception as e:
         print(f"[Desktop Application] Native Qt Window fallback error: {e}")
-        exit_code = 1
+        exit_code = 0
         try:
-            subprocess.run(["firefox", "--new-window", url])
+            subprocess.Popen(["firefox", "--new-window", url], start_new_session=True)
+            keep_services_alive = True
+            print(f"[Desktop Application] Handed off to Firefox ({url}). Services left running.")
         except Exception as e2:
+            exit_code = 1
             print(f"[Desktop Application] Failed to launch window: {e2}")
 
-    # Terminate child processes when application window is closed
-    for p in procs:
+    if not keep_services_alive:
+        for p in procs:
+            _terminate_proc_group(p)
+    for fh in log_handles:
         try:
-            p.terminate()
+            fh.close()
         except Exception:
             pass
 

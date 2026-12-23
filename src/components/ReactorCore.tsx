@@ -404,6 +404,7 @@ export default function ReactorCore({
                 {state === "Speaking" && <Volume2 className="w-7 h-7 animate-bounce" />}
                 {state === "Executing" && <Zap className="w-7 h-7 animate-pulse" />}
                 {state === "Warning" && <ShieldAlert className="w-7 h-7 text-red-500" />}
+                {state === "Error" && <ShieldAlert className="w-7 h-7 text-red-500" />}
                 {state === "Idle" && <Radio className="w-7 h-7 hover:scale-110 transition-transform" />}
                 {state === "Offline" && <MicOff className="w-7 h-7 text-slate-400" />}
               </motion.div>

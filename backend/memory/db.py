@@ -1,8 +1,8 @@
 import os
 import asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import declarative_base
-from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy import Column, Integer, String, Text, DateTime, Float, JSON, text
 from sqlalchemy.sql import func
 from pgvector.sqlalchemy import Vector
 
@@ -19,7 +19,9 @@ engine = create_async_engine(
 )
 
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    pass
 
 class Conversation(Base):
     __tablename__ = "conversations"
@@ -36,7 +38,7 @@ class Project(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), unique=True, index=True)
     status = Column(String(50))
-    metadata_json = Column(JSON, default={})
+    metadata_json = Column(JSON, default=dict)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 class Memory(Base):
@@ -50,6 +52,7 @@ class Memory(Base):
 
 async def init_db():
     async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
 
 async def get_db():

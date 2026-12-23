@@ -59,15 +59,14 @@ class LunaBrain:
         Compatibility wrapper for existing UI REST calls that expect JSON.
         """
         user_input = req.command
-        session_id = "default"
-        
-        chat_history_db.add_message(session_id, "user", user_input)
+        session_id = getattr(req, "session_id", None) or "default"
 
         # 0. Check Tony Stark Desktop & Hyprland Macro Commands
         try:
             from backend.agents.macro_agent import macro_agent
             macro_res = await macro_agent.execute_if_macro(user_input)
             if macro_res:
+                chat_history_db.add_message(session_id, "user", user_input)
                 chat_history_db.add_message(session_id, "assistant", macro_res.get("speech", ""))
                 await long_term_memory.save_interaction(session_id, "user", user_input)
                 await long_term_memory.save_interaction(session_id, "assistant", macro_res.get("speech", ""))
@@ -123,24 +122,18 @@ class LunaBrain:
         messages = [{"role": "system", "content": system_prompt}]
         db_history = chat_history_db.get_history(session_id, limit=20)
         for msg in db_history:
-            # Skip the very last one we just added if it's the user input, or we can just let it be.
-            # Wait, since we appended the user_input above, it will be the last item in db_history!
-            pass
-            
-        # We need to construct messages carefully.
-        # Re-fetch from DB, the last one is the current prompt. We can just use the DB history directly!
-        for msg in db_history[:-1]:
             r = "assistant" if msg.get("role") in ["model", "assistant"] else "user"
             messages.append({"role": r, "content": msg.get("content", "")})
-            
-        # Finally append the current user input
+
+        # Persist current user input after reading prior history (prevents race/duplication)
+        chat_history_db.add_message(session_id, "user", user_input)
         messages.append({"role": "user", "content": user_input})
 
         # 6. Get Response
         result_json = await self.provider_manager.get_json(messages, req)
-        
+
         # Validate response structure
-        if not isinstance(result_json, dict) or not result_json or "speech" not in result_json:
+        if not isinstance(result_json, dict) or not result_json or not isinstance(result_json.get("speech"), str):
             result_json = {
                 "state": "Speaking",
                 "speech": "I processed your request but couldn't generate a detailed response.",
@@ -151,7 +144,8 @@ class LunaBrain:
                 "notifications": []
             }
         else:
-            result_json["logs"] = result_json.get("logs", []) + logs
+            existing_logs = result_json.get("logs")
+            result_json["logs"] = (existing_logs if isinstance(existing_logs, list) else []) + logs
             if action != "NONE":
                 result_json["action"] = action
                 result_json["sysCommand"] = sys_command
@@ -160,17 +154,23 @@ class LunaBrain:
         # 6.5 Intelligent Device Routing & Protection Layer (Arch Linux vs Mobile)
         mobile_connected = os_context.get("mobile_connected", False)
         cmd_lower = user_input.lower().strip()
-        sys_cmd = result_json.get("sysCommand", "").strip()
-        target_dev = result_json.get("targetDevice", "")
+        sys_cmd = str(result_json.get("sysCommand") or "").strip()
+        target_dev = str(result_json.get("targetDevice") or "")
+        is_informational = (
+            cmd_lower.endswith("?")
+            or plan.intent == "information_query"
+        )
 
-        # A. WhatsApp Handling: Default to Arch Linux desktop unless user explicitly asked on mobile
-        if "whatsapp" in cmd_lower:
+        # A. WhatsApp Handling: Only rewrite on explicit action intent, not informational questions
+        if "whatsapp" in cmd_lower and not is_informational and any(
+            v in cmd_lower for v in ("open", "launch", "start", "run", "check", "send", "message")
+        ):
             is_mobile_req = any(k in cmd_lower for k in ["on mobile", "on phone", "on android", "on device"])
             if not is_mobile_req:
                 result_json["targetDevice"] = "Arch Linux"
                 result_json["action"] = "APP_CONTROL"
                 result_json["sysCommand"] = "xdg-open 'https://web.whatsapp.com'"
-                speech = result_json.get("speech", "")
+                speech = str(result_json.get("speech") or "")
                 if "on your mobile" in speech.lower() or "on mobile" in speech.lower():
                     result_json["speech"] = "Opening WhatsApp Web on your Arch Linux desktop."
             elif not mobile_connected:
@@ -180,11 +180,11 @@ class LunaBrain:
                 result_json["speech"] = "Your mobile device is not connected via ADB. Please connect your phone first."
 
         # B. General Mobile Guard: If mobile is disconnected and response tries ADB or targets Android
-        elif not mobile_connected and (target_dev == "Android" or sys_cmd.startswith("adb")):
+        elif not mobile_connected and (target_dev == "Android" or re.search(r"(^|\s)(/\S+/)?adb\b", sys_cmd)):
             result_json["action"] = "NONE"
             result_json["sysCommand"] = ""
             result_json["targetDevice"] = "NONE"
-            speech = result_json.get("speech", "")
+            speech = str(result_json.get("speech") or "")
             if any(w in speech.lower() for w in ["mobile", "phone", "unlock"]):
                 result_json["speech"] = "Your mobile device is currently not connected via ADB. Please connect your phone via USB or Wi-Fi first."
 
@@ -202,10 +202,10 @@ class LunaBrain:
         )
 
         if is_greeting:
-            speech = result_json.get("speech", "")
+            speech = str(result_json.get("speech") or "")
             # Remove any user name references from self-introduction
             speech = re.sub(r"\b(Arunachalam's|Arunachalam’s)\s+(personal\s+)?(AI\s+)?(assistant|operating\s+system)\b", "an advanced autonomous AI operating system", speech, flags=re.IGNORECASE)
-            speech = re.sub(r"\b(Arunachalam|Boss)[,!\s]+", "", speech, flags=re.IGNORECASE)
+            speech = re.sub(r"\bArunachalam[,!\s]+", "", speech, flags=re.IGNORECASE)
             speech = re.sub(r"[,!\s]+(Arunachalam|Boss)\b", "", speech, flags=re.IGNORECASE)
             # Ensure Luna establishes her awesome identity
             if "luna" not in speech.lower() or len(speech.split()) < 8:

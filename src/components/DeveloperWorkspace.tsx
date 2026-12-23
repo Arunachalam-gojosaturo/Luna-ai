@@ -251,14 +251,14 @@ export default function DeveloperWorkspace({
               value={coderPrompt}
               onChange={(e) => setCoderPrompt(e.target.value)}
               placeholder="e.g., 'Create a Dockerfile', 'Write a test suite for auth routing', 'Refactor DB connectors'..."
-              className={`flex-1 border rounded-xl px-4 py-2.5 text-xs outline-none transition-all ${isLight ? 'bg-white/80 border-slate-200 hover:border-slate-300 focus:border-purple-400 text-slate-800 placeholder:text-slate-400' : 'bg-slate-900/80 border-slate-850 hover:border-slate-800 focus:border-purple-800 text-slate-200 placeholder:text-slate-500'}`}
+              className={`flex-1 border rounded-xl px-4 py-2.5 text-xs outline-none transition-all ${isLight ? 'bg-white/80 border-slate-200 hover:border-slate-300 focus:border-purple-400 text-slate-800 placeholder:text-slate-400' : 'bg-slate-900/80 border-slate-800 hover:border-slate-700 focus:border-purple-800 text-slate-200 placeholder:text-slate-500'}`}
               disabled={isGeneratingCode}
             />
             
             <button
               type="submit"
               disabled={isGeneratingCode || !coderPrompt.trim()}
-              className="px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:from-slate-400 disabled:to-slate-400 dark:disabled:from-slate-900 dark:disabled:to-slate-900 disabled:text-slate-200 dark:disabled:text-slate-600 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 transition-all shadow-lg shadow-purple-500/10 cursor-pointer"
+              className={`px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 ${isLight ? 'disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-500' : 'disabled:from-slate-900 disabled:to-slate-900 disabled:text-slate-600'} disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 transition-all shadow-lg shadow-purple-500/10 cursor-pointer`}
             >
               {isGeneratingCode ? (
                 <>

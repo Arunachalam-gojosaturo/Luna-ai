@@ -114,8 +114,9 @@ async def demo_progress_and_spinner():
     # Spinner with moon emoji
     print(f"{Colors.BRIGHT_BLUE}Spinner Animation:{Colors.RESET}")
     spinner = Spinner("Processing lunar data", "moon")
+    spinner.start()
     for i in range(16):
-        spinner.start()
+        spinner.update()
         await asyncio.sleep(0.15)
     spinner.stop(f"{Colors.GREEN}✓ Processing complete!{Colors.RESET}")
     print()
@@ -216,7 +217,7 @@ async def demo_messages():
     print()
     
     print(f"{Colors.BRIGHT_BLUE}Info Messages:{Colors.RESET}")
-    print_info("Update available: v2.1.0")
+    print_info("Update available: v2.2.0")
     print_info("Cache cleared successfully")
     print()
 

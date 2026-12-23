@@ -30,75 +30,124 @@ def apply_arunachalam_pronunciation(text: str) -> str:
 
 import asyncio
 import io
-import soundfile as sf
+import tempfile
+import threading
 
 _kokoro_instance = None
+_kokoro_lock = threading.Lock()
 
 def get_kokoro():
     global _kokoro_instance
     if _kokoro_instance is not None:
         return _kokoro_instance
 
-    candidate_model_dirs = [
-        os.getenv("KOKORO_MODELS_DIR", ""),
-        os.path.expanduser("~/.local/share/luna-ai/models"),
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models"),
-        "/home/arunachalam/testtts",
-    ]
+    with _kokoro_lock:
+        if _kokoro_instance is not None:
+            return _kokoro_instance
 
-    model_path = os.getenv("KOKORO_MODEL_PATH", "")
-    voices_path = os.getenv("KOKORO_VOICES_PATH", "")
+        xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        candidate_model_dirs = [
+            os.getenv("KOKORO_MODELS_DIR", ""),
+            os.path.join(xdg_data, "luna-ai", "models"),
+            os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models"),
+        ]
 
-    if not (model_path and os.path.exists(model_path)):
-        for d in candidate_model_dirs:
-            if d and os.path.isdir(d):
-                p = os.path.join(d, "kokoro-v1.0.onnx")
-                if os.path.exists(p):
-                    model_path = p
-                    break
+        model_path = os.getenv("KOKORO_MODEL_PATH", "")
+        voices_path = os.getenv("KOKORO_VOICES_PATH", "")
 
-    if not (voices_path and os.path.exists(voices_path)):
-        for d in candidate_model_dirs:
-            if d and os.path.isdir(d):
-                p = os.path.join(d, "voices-v1.0.bin")
-                if os.path.exists(p):
-                    voices_path = p
-                    break
+        if not (model_path and os.path.exists(model_path)):
+            for d in candidate_model_dirs:
+                if d and os.path.isdir(d):
+                    p = os.path.join(d, "kokoro-v1.0.onnx")
+                    if os.path.exists(p):
+                        model_path = p
+                        break
 
-    if model_path and voices_path and os.path.exists(model_path) and os.path.exists(voices_path):
-        try:
-            from kokoro_onnx import Kokoro
-            _kokoro_instance = Kokoro(model_path, voices_path)
-            print(f"[TTS] Kokoro-ONNX Offline TTS Engine initialized ({model_path}).")
-        except Exception as e:
-            print(f"[TTS] Failed to initialize Kokoro-ONNX: {e}")
+        if not (voices_path and os.path.exists(voices_path)):
+            for d in candidate_model_dirs:
+                if d and os.path.isdir(d):
+                    p = os.path.join(d, "voices-v1.0.bin")
+                    if os.path.exists(p):
+                        voices_path = p
+                        break
+
+        if model_path and voices_path and os.path.exists(model_path) and os.path.exists(voices_path):
+            try:
+                from kokoro_onnx import Kokoro
+                _kokoro_instance = Kokoro(model_path, voices_path)
+                print(f"[TTS] Kokoro-ONNX Offline TTS Engine initialized ({model_path}).")
+            except Exception as e:
+                print(f"[TTS] Failed to initialize Kokoro-ONNX: {e}")
 
     return _kokoro_instance
+
+def _kokoro_lang_for_voice(voice: str) -> str:
+    v = (voice or "").lower()
+    if v.startswith(("bf_", "bm_")):
+        return "en-gb"
+    if v.startswith(("jf_", "jm_")):
+        return "ja"
+    if v.startswith(("zf_", "zm_")):
+        return "cmn"
+    if v.startswith(("ef_", "em_")):
+        return "es"
+    if v.startswith(("ff_", "fm_")):
+        return "fr-fr"
+    if v.startswith(("hf_", "hm_")):
+        return "hi"
+    if v.startswith(("if_", "im_")):
+        return "it"
+    if v.startswith(("pf_", "pm_")):
+        return "pt-br"
+    return "en-us"
 
 def generate_kokoro_tts_bytes(text: str, voice: str = "af_bella", speed: float = 1.0) -> bytes:
     kokoro = get_kokoro()
     if not kokoro:
-        raise RuntimeError("Kokoro-ONNX model files (kokoro-v1.0.onnx, voices-v1.0.bin) not found. Please install them to ~/.local/share/luna-ai/models or /home/arunachalam/testtts")
-    samples, sample_rate = kokoro.create(text, voice=voice or "af_bella", speed=speed, lang="en-us")
+        raise RuntimeError(
+            "Kokoro-ONNX model files (kokoro-v1.0.onnx, voices-v1.0.bin) not found. "
+            "Install them to ~/.local/share/luna-ai/models or set KOKORO_MODELS_DIR."
+        )
+    import soundfile as sf
+    selected_voice = voice or "af_bella"
+    samples, sample_rate = kokoro.create(
+        text,
+        voice=selected_voice,
+        speed=speed,
+        lang=_kokoro_lang_for_voice(selected_voice),
+    )
     buf = io.BytesIO()
     sf.write(buf, samples, sample_rate, format="WAV")
     return buf.getvalue()
 
+def detect_audio_format(audio_bytes: bytes) -> tuple[str, str]:
+    """Return (media_type, extension) inferred from audio magic bytes."""
+    if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        return ("audio/wav", "wav")
+    if audio_bytes[:4] == b"OggS":
+        return ("audio/ogg", "ogg")
+    return ("audio/mpeg", "mp3")
+
 async def generate_tts(req) -> bytes:
-    tts_text = apply_arunachalam_pronunciation(req.text)
-    provider = getattr(req, "provider", "edge").lower()
+    text = getattr(req, "text", "") or ""
+    tts_text = apply_arunachalam_pronunciation(text)
+    provider = (getattr(req, "provider", "edge") or "edge").lower()
+    voice_id = getattr(req, "voiceId", None) or ""
+    speed = float(getattr(req, "speed", 1.0) or 1.0)
+    pitch = float(getattr(req, "pitch", 1.0) or 1.0)
+    el_key = getattr(req, "elevenLabsApiKey", None)
 
     # 1. Explicit Kokoro / Offline TTS requested
     if provider in ["kokoro", "offline"]:
-        return await asyncio.to_thread(generate_kokoro_tts_bytes, tts_text, req.voiceId or "af_bella", req.speed)
+        return await asyncio.to_thread(generate_kokoro_tts_bytes, tts_text, voice_id or "af_bella", speed)
 
     # 2. ElevenLabs
-    if provider == "elevenlabs" and getattr(req, "elevenLabsApiKey", None):
+    if provider == "elevenlabs" and el_key:
         try:
             headers = {
                 "Accept": "audio/mpeg",
                 "Content-Type": "application/json",
-                "xi-api-key": req.elevenLabsApiKey
+                "xi-api-key": el_key
             }
             data = {
                 "text": tts_text,
@@ -107,7 +156,7 @@ async def generate_tts(req) -> bytes:
             }
             async with httpx.AsyncClient(timeout=30.0) as client:
                 res = await client.post(
-                    f"https://api.elevenlabs.io/v1/text-to-speech/{req.voiceId or 'EXAVITQu4vr4xnSDxMaL'}",
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id or 'EXAVITQu4vr4xnSDxMaL'}",
                     headers=headers,
                     json=data
                 )
@@ -118,12 +167,15 @@ async def generate_tts(req) -> bytes:
             print(f"[TTS] ElevenLabs failed: {el_err}, attempting fallback...")
 
     # 3. Default Online Edge-TTS with Auto-Switch to Kokoro-ONNX Offline
-    tmp_file = f"/tmp/.tts-tmp-{uuid.uuid4().hex}.mp3"
+    fd, tmp_file = tempfile.mkstemp(prefix="luna-tts-", suffix=".mp3")
+    os.close(fd)
     try:
-        voice = req.voiceId or "en-US-AriaNeural"
-        rate_str = f"+{int((req.speed - 1)*100)}%" if req.speed > 1 else f"{int((req.speed - 1)*100)}%" if req.speed != 1.0 else "+0%"
-        pitch_str = f"+{int((req.pitch - 1)*50)}Hz" if req.pitch > 1 else f"{int((req.pitch - 1)*50)}Hz" if req.pitch != 1.0 else "+0Hz"
-        
+        voice = voice_id or "en-US-AriaNeural"
+        rate_delta = int((speed - 1.0) * 100)
+        pitch_delta = int((pitch - 1.0) * 50)
+        rate_str = f"{rate_delta:+d}%"
+        pitch_str = f"{pitch_delta:+d}Hz"
+
         max_retries = 2
         for attempt in range(max_retries):
             try:
@@ -138,14 +190,14 @@ async def generate_tts(req) -> bytes:
                 if attempt == max_retries - 1:
                     raise e
                 await asyncio.sleep(0.5)
-        
+
         with open(tmp_file, "rb") as f:
             audio_data = f.read()
         return audio_data
     except Exception as edge_err:
         print(f"[TTS] Online Edge-TTS unavailable ({edge_err}). Auto-switching to Offline Kokoro-ONNX TTS...")
         try:
-            return await asyncio.to_thread(generate_kokoro_tts_bytes, tts_text, "af_bella", req.speed)
+            return await asyncio.to_thread(generate_kokoro_tts_bytes, tts_text, "af_bella", speed)
         except Exception as kokoro_err:
             raise ValueError(f"TTS generation failed (Edge-TTS: {edge_err} | Kokoro-ONNX: {kokoro_err})")
     finally:

@@ -1,4 +1,6 @@
 import asyncio
+import shlex
+import urllib.parse
 
 class ExecutorEngine:
     """
@@ -20,8 +22,13 @@ class ExecutorEngine:
         # Mocking the execution logic for the specific intent
         if intent == "BROWSER_ACTION":
             action = "APP_CONTROL"
-            sys_command = f"xdg-open 'https://google.com/search?q={command.split()[-1]}'"
-            execution_logs.append("[BROWSER] Opening requested URL...")
+            query = command.strip()
+            if query:
+                encoded = urllib.parse.quote_plus(query)
+                sys_command = f"xdg-open {shlex.quote(f'https://google.com/search?q={encoded}')}"
+                execution_logs.append("[BROWSER] Opening requested URL...")
+            else:
+                execution_logs.append("[ERROR] Empty browser search query.")
             
         elif intent == "SYSTEM_MANAGEMENT":
             action = "SYSTEM_MANAGEMENT"

@@ -54,12 +54,19 @@ class AgentOrchestrator:
                     sysCommand = exec_res["sysCommand"]
                 if "alreadyExecuted" in exec_res:
                     already_executed = exec_res["alreadyExecuted"]
+                if exec_res.get("stdout"):
+                    result = str(exec_res["stdout"]).strip() or result
+                elif exec_res.get("message"):
+                    result = str(exec_res["message"]).strip() or result
                 if not verified:
                     status = "error"
-                    stderr += exec_res.get("stderr", "")
+                    err_text = exec_res.get("stderr") or exec_res.get("message") or "Execution failed."
+                    stderr += f"{err_text} "
+                    result = stderr.strip()
             except Exception as e:
                 logs.append(f"[{agent_name.upper()} AGENT] Exception: {str(e)}")
                 stderr += f"Agent {agent_name} failed: {str(e)}. "
+                result = stderr.strip()
                 status = "error"
 
         return ExecutionData(

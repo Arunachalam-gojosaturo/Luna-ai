@@ -1,11 +1,12 @@
 import datetime
 import os
-from fastapi import APIRouter, File, UploadFile
+from typing import Any
+from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
 from pydantic import BaseModel
 
 from backend.core.brain import LunaBrain
-from backend.voice.tts import generate_tts
+from backend.voice.tts import detect_audio_format, generate_tts
 from backend.voice.stt import transcribe_audio, transcribe_local_audio
 from backend.agents.linux_agent import LinuxAgent
 from backend.api.agents import router as agents_router
@@ -27,7 +28,7 @@ async def health():
 class CommandRequest(BaseModel):
     command: str
     activeView: str = ""
-    deviceStates: list = []
+    deviceStates: Any = []
     history: list = []
     groqKey: str = ""
     geminiKey: str = ""
@@ -80,37 +81,40 @@ class TTSRequest(BaseModel):
 @router.post("/tts")
 async def tts(req: TTSRequest):
     audio_data = await generate_tts(req)
-    media_type = "audio/wav" if getattr(req, "provider", "edge") in ["kokoro", "offline"] else "audio/mpeg"
+    media_type, _ = detect_audio_format(audio_data)
     return Response(content=audio_data, media_type=media_type)
 
 @router.post("/tts/play_local")
 async def tts_play_local(req: TTSRequest):
     import asyncio, tempfile, os
     from backend.core.voice_agent import voice_agent
-    
+
     audio_data = await generate_tts(req)
+    _, ext = detect_audio_format(audio_data)
     voice_agent.set_speaking(True)
     try:
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+        with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as f:
             f.write(audio_data)
             tmp_name = f.name
-        
+
         def play_audio():
             import subprocess
             import shutil
+            wav_path = None
             try:
                 if shutil.which("mpv"):
                     subprocess.run(["mpv", "--no-terminal", tmp_name], check=True, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                 elif shutil.which("ffplay"):
                     subprocess.run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", tmp_name], check=True, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                 elif shutil.which("paplay"):
-                    # paplay needs WAV, but we have MP3. Convert if pydub available, else fail
-                    from pydub import AudioSegment
-                    audio = AudioSegment.from_file(tmp_name, format="mp3")
-                    wav_path = tmp_name.replace(".mp3", ".wav")
-                    audio.export(wav_path, format="wav")
-                    subprocess.run(["paplay", wav_path], check=True)
-                    if os.path.exists(wav_path): os.remove(wav_path)
+                    if ext == "wav":
+                        subprocess.run(["paplay", tmp_name], check=True)
+                    else:
+                        from pydub import AudioSegment
+                        audio = AudioSegment.from_file(tmp_name, format=ext)
+                        wav_path = f"{os.path.splitext(tmp_name)[0]}.wav"
+                        audio.export(wav_path, format="wav")
+                        subprocess.run(["paplay", wav_path], check=True)
                 else:
                     print("No suitable audio player found (mpv, ffplay, paplay).")
             except Exception as e:
@@ -118,7 +122,9 @@ async def tts_play_local(req: TTSRequest):
             finally:
                 if os.path.exists(tmp_name):
                     os.remove(tmp_name)
-                    
+                if wav_path and os.path.exists(wav_path):
+                    os.remove(wav_path)
+
         await asyncio.to_thread(play_audio)
         return {"status": "ok"}
     except Exception as e:
@@ -159,17 +165,19 @@ async def pick_folder():
     import asyncio, sys, os, shutil
     
     selected_path = ""
+    home_dir = os.path.expanduser("~")
+    home_dir_slash = home_dir.rstrip("/") + "/"
 
     # 1. Try zenity if available (GTK file chooser)
     if shutil.which("zenity"):
         try:
             proc = await asyncio.create_subprocess_exec(
-                "zenity", "--file-selection", "--directory", "--title=Select Project Folder", "--filename=/home/arunachalam/",
+                "zenity", "--file-selection", "--directory", "--title=Select Project Folder", f"--filename={home_dir_slash}",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
             stdout, _ = await proc.communicate()
-            out_str = stdout.decode().strip()
+            out_str = stdout.decode(errors="replace").strip()
             if out_str and os.path.exists(out_str):
                 selected_path = out_str
         except Exception as e:
@@ -179,12 +187,12 @@ async def pick_folder():
     if not selected_path and shutil.which("kdialog"):
         try:
             proc = await asyncio.create_subprocess_exec(
-                "kdialog", "--getexistingdirectory", "/home/arunachalam",
+                "kdialog", "--getexistingdirectory", home_dir,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
             stdout, _ = await proc.communicate()
-            out_str = stdout.decode().strip()
+            out_str = stdout.decode(errors="replace").strip()
             if out_str and os.path.exists(out_str):
                 selected_path = out_str
         except Exception as e:
@@ -193,14 +201,19 @@ async def pick_folder():
     # 3. Try PyQt6 QFileDialog with DontUseNativeDialog
     if not selected_path:
         try:
-            script = "from PyQt6.QtWidgets import QApplication, QFileDialog; app = QApplication([]); res = QFileDialog.getExistingDirectory(None, 'Select Project Folder', '/home/arunachalam', QFileDialog.Option.DontUseNativeDialog); print(res)"
+            script = (
+                "import os; from PyQt6.QtWidgets import QApplication, QFileDialog; "
+                "app = QApplication([]); "
+                "res = QFileDialog.getExistingDirectory(None, 'Select Project Folder', os.path.expanduser('~'), QFileDialog.Option.DontUseNativeDialog); "
+                "print(res)"
+            )
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-c", script,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
             stdout, _ = await proc.communicate()
-            out_str = stdout.decode().strip()
+            out_str = stdout.decode(errors="replace").strip()
             if out_str and os.path.exists(out_str):
                 selected_path = out_str
         except Exception as e:
@@ -260,15 +273,14 @@ async def open_file_manager(req: FolderActionRequest):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-from fastapi import Request
-from fastapi.responses import StreamingResponse
-
 @router.api_route("/system/media", methods=["GET", "HEAD"])
 async def get_system_media(path: str, request: Request):
-    """Serves local image and video files securely with full HTTP 206 Range streaming support for HTML5 video/audio."""
+    """Serves local image and video files with HTTP 206 Range streaming support for HTML5 video/audio."""
     if not path or not os.path.exists(path):
         return JSONResponse({"status": "error", "message": "File not found"}, status_code=404)
-    
+    if not os.path.isfile(path):
+        return JSONResponse({"status": "error", "message": "Path is not a file"}, status_code=400)
+
     import mimetypes
     mime_type, _ = mimetypes.guess_type(path)
     if not mime_type:
@@ -276,7 +288,6 @@ async def get_system_media(path: str, request: Request):
 
     file_size = os.path.getsize(path)
 
-    # Support HEAD requests for Qt WebEngine / Chrome media validation
     if request.method == "HEAD":
         headers = {
             "Accept-Ranges": "bytes",
@@ -287,14 +298,24 @@ async def get_system_media(path: str, request: Request):
 
     range_header = request.headers.get("range")
 
-    if range_header and mime_type.startswith(("video/", "audio/")):
+    if range_header and mime_type.startswith(("video/", "audio/")) and file_size > 0:
         try:
-            bytes_unit, byte_range = range_header.split("=")
-            start_str, end_str = byte_range.split("-")
-            start = int(start_str) if start_str else 0
-            end = int(end_str) if end_str else file_size - 1
-            if end >= file_size:
+            _, byte_range = range_header.split("=", 1)
+            byte_range = byte_range.split(",", 1)[0].strip()
+            start_str, end_str = byte_range.split("-", 1)
+            if not start_str and end_str:
+                suffix_len = int(end_str)
+                start = max(0, file_size - suffix_len)
                 end = file_size - 1
+            else:
+                start = int(start_str) if start_str else 0
+                end = int(end_str) if end_str else file_size - 1
+            if start < 0 or start >= file_size or end < start:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{file_size}"},
+                )
+            end = min(end, file_size - 1)
             length = end - start + 1
 
             def chunk_generator():
@@ -336,5 +357,22 @@ async def open_external_media(req: OpenMediaRequest):
     try:
         subprocess.Popen([player_bin, target_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"status": "success", "message": f"Opened in {player_bin}"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@router.post("/system/open-in-editor")
+async def open_in_editor(req: FolderActionRequest):
+    """Opens a local folder or file in VS Code (or fallback editor) safely via argv without a shell."""
+    target_path = os.path.expanduser(req.path.strip())
+    if not target_path or not os.path.exists(target_path):
+        return {"status": "error", "message": "Path does not exist"}
+    import shutil, subprocess
+    editor_bin = next((cmd for cmd in ["code", "codium", "cursor", "xdg-open"] if shutil.which(cmd)), None)
+    if not editor_bin:
+        return {"status": "error", "message": "No supported editor (code/codium/cursor/xdg-open) found."}
+    try:
+        subprocess.Popen([editor_bin, target_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return {"status": "success", "message": f"Opened {target_path} in {editor_bin}"}
     except Exception as e:
         return {"status": "error", "message": str(e)}

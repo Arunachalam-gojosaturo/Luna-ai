@@ -39,7 +39,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const fetchNetworkInfo = () => {
     setLoadingNet(true);
     fetch('http://localhost:3000/api/network/info')
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then(data => {
         setNetworkInfo(data);
         setLoadingNet(false);
@@ -77,11 +80,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         const audioBlob = await res.blob();
         const url = URL.createObjectURL(audioBlob);
         const audio = new Audio(url);
-        audio.onended = () => {
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
           URL.revokeObjectURL(url);
           setTestPlaying(false);
         };
-        await audio.play();
+        audio.onended = cleanup;
+        audio.onerror = cleanup;
+        try {
+          await audio.play();
+        } catch (playErr) {
+          console.error("Test voice playback rejected:", playErr);
+          cleanup();
+        }
       } else {
         console.error("Failed to generate test voice");
         setTestPlaying(false);
@@ -535,7 +548,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                       reader.onload = (event) => {
                         const dataUrl = event.target?.result as string;
                         setCustomBg(dataUrl);
-                        localStorage.setItem('customBg', dataUrl);
+                        try {
+                          localStorage.setItem('customBg', dataUrl);
+                        } catch (err) {
+                          console.warn("Could not persist custom wallpaper (storage quota exceeded):", err);
+                        }
                       };
                       reader.readAsDataURL(file);
                     }
@@ -634,7 +651,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     type="button"
                     onClick={() => {
                       const url = networkInfo.mobile_url || `http://${networkInfo.host_ip || 'localhost'}:3000/mobile`;
-                      navigator.clipboard.writeText(url);
+                      navigator.clipboard?.writeText(url).catch(() => {});
                       setCopiedUrl(true);
                       setTimeout(() => setCopiedUrl(false), 2000);
                     }}
@@ -645,7 +662,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     <span>{copiedUrl ? "Copied" : "Copy"}</span>
                   </button>
                   <a
-                    href={networkInfo.mobile_url || "/mobile"}
+                    href={networkInfo.mobile_url || "http://localhost:3000/mobile"}
                     target="_blank"
                     rel="noreferrer"
                     className="p-2.5 rounded-xl border border-slate-700 bg-slate-900/80 hover:bg-slate-800 text-slate-200 font-mono text-xs flex items-center gap-1 cursor-pointer transition-all"
@@ -659,7 +676,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               {/* Native APK Download & Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
                 <a
-                  href="/download/luna.apk"
+                  href={networkInfo.apk_url || "http://localhost:3000/download/luna.apk"}
                   download="LunaController.apk"
                   className="p-3 rounded-xl bg-gradient-to-r from-blue-600/20 to-cyan-500/20 border border-cyan-500/40 hover:border-cyan-400 flex items-center gap-3 transition-all cursor-pointer group"
                 >

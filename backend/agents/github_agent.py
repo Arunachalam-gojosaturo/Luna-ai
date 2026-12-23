@@ -1,3 +1,4 @@
+from urllib.parse import quote
 import httpx
 
 class GitHubAgent:
@@ -28,7 +29,7 @@ class GitHubAgent:
                 # Repo might already exist, fetch it
                 user_info = await self.get_user_profile(token)
                 owner = user_info.get("login")
-                fetch_resp = await client.get(f"{self.base_url}/repos/{owner}/{name}", headers=headers)
+                fetch_resp = await client.get(f"{self.base_url}/repos/{quote(str(owner), safe='')}/{quote(str(name), safe='')}", headers=headers)
                 if fetch_resp.status_code == 200:
                     return fetch_resp.json()
             raise Exception(f"GitHub API Error ({resp.status_code}): {resp.text}")
@@ -56,9 +57,11 @@ class GitHubAgent:
 
     async def get_repo_details(self, token: str, owner: str, repo: str):
         headers = self._get_headers(token)
-        async with httpx.AsyncClient() as client:
+        owner_q = quote(owner, safe="")
+        repo_q = quote(repo, safe="")
+        async with httpx.AsyncClient(timeout=15.0) as client:
             # Fetch commits
-            commits_resp = await client.get(f"{self.base_url}/repos/{owner}/{repo}/commits?per_page=5", headers=headers)
+            commits_resp = await client.get(f"{self.base_url}/repos/{owner_q}/{repo_q}/commits?per_page=5", headers=headers)
             commits = []
             if commits_resp.status_code == 200:
                 for c in commits_resp.json():
@@ -71,7 +74,7 @@ class GitHubAgent:
                     })
 
             # Fetch issues and PRs
-            issues_resp = await client.get(f"{self.base_url}/repos/{owner}/{repo}/issues?state=open&per_page=15", headers=headers)
+            issues_resp = await client.get(f"{self.base_url}/repos/{owner_q}/{repo_q}/issues?state=open&per_page=15", headers=headers)
             open_issues_count = 0
             open_prs_count = 0
             recent_issues = []
@@ -116,9 +119,11 @@ class GitHubAgent:
 
     async def get_repo_extended_details(self, token: str, owner: str, repo: str):
         headers = self._get_headers(token)
-        async with httpx.AsyncClient() as client:
+        owner_q = quote(owner, safe="")
+        repo_q = quote(repo, safe="")
+        async with httpx.AsyncClient(timeout=15.0) as client:
             # Fetch contributors
-            contribs_resp = await client.get(f"{self.base_url}/repos/{owner}/{repo}/contributors?per_page=5", headers=headers)
+            contribs_resp = await client.get(f"{self.base_url}/repos/{owner_q}/{repo_q}/contributors?per_page=5", headers=headers)
             contribs = []
             if contribs_resp.status_code == 200:
                 for c in contribs_resp.json():
@@ -129,7 +134,7 @@ class GitHubAgent:
                     })
             
             # Fetch releases
-            releases_resp = await client.get(f"{self.base_url}/repos/{owner}/{repo}/releases?per_page=5", headers=headers)
+            releases_resp = await client.get(f"{self.base_url}/repos/{owner_q}/{repo_q}/releases?per_page=5", headers=headers)
             releases = []
             if releases_resp.status_code == 200:
                 for r in releases_resp.json():
@@ -141,10 +146,11 @@ class GitHubAgent:
                     })
                     
             # Fetch actions/workflow runs
-            runs_resp = await client.get(f"{self.base_url}/repos/{owner}/{repo}/actions/runs?per_page=5", headers=headers)
+            runs_resp = await client.get(f"{self.base_url}/repos/{owner_q}/{repo_q}/actions/runs?per_page=5", headers=headers)
             runs = []
             if runs_resp.status_code == 200:
                 for r in runs_resp.json().get("workflow_runs", []):
+                    head_commit = r.get("head_commit") or {}
                     runs.append({
                         "id": r.get("id"),
                         "name": r.get("name"),
@@ -152,8 +158,8 @@ class GitHubAgent:
                         "conclusion": r.get("conclusion"),
                         "event": r.get("event"),
                         "html_url": r.get("html_url"),
-                        "commit_message": r.get("head_commit", {}).get("message", "")
-                     })
+                        "commit_message": head_commit.get("message", "") if isinstance(head_commit, dict) else ""
+                    })
                      
             return {
                 "contributors": contribs,

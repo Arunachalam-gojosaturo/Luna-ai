@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import shlex
 import asyncio
 import subprocess
 from typing import List, Dict, Optional
@@ -16,8 +17,8 @@ class ADBManager:
     - Auto-detects Wi-Fi IP of USB-connected Android phones
     - Configures Wireless TCP/IP ONCE per USB connection
     - Remembers devices in saved_adb_devices.json
-    - Remembers mobile unlock PIN in mobile_pin.json (default 769680)
-    - Unlocks mobile phone accurately without accidental keyevent 82 / #5 presses
+    - Remembers mobile unlock PIN in mobile_pin.json (no hardcoded default)
+    - Unlocks mobile phone accurately only when locked
     - Parses real battery level, charging status, and Wi-Fi state
     - Launches apps cleanly with intent & wake-up handling
     """
@@ -37,26 +38,32 @@ class ADBManager:
         if not MOBILE_PIN_FILE.exists():
             try:
                 with open(MOBILE_PIN_FILE, "w") as f:
-                    json.dump({"pin": "769680"}, f, indent=2)
+                    json.dump({"pin": ""}, f, indent=2)
             except Exception as e:
                 print(f"[ADBManager] Could not create mobile PIN file: {e}")
 
     def get_mobile_pin(self) -> str:
+        env_pin = os.getenv("LUNA_MOBILE_PIN", "").strip()
+        if env_pin:
+            return env_pin
         try:
             if MOBILE_PIN_FILE.exists():
                 with open(MOBILE_PIN_FILE, "r") as f:
                     data = json.load(f)
-                    return data.get("pin", "769680")
+                    return str(data.get("pin", "")).strip()
         except Exception as e:
             print(f"[ADBManager] Error reading PIN: {e}")
-        return "769680"
+        return ""
 
     def set_mobile_pin(self, new_pin: str) -> bool:
         try:
             cleaned_pin = str(new_pin).strip()
+            if cleaned_pin and not cleaned_pin.isdigit():
+                print("[ADBManager] Refusing non-numeric mobile PIN.")
+                return False
             with open(MOBILE_PIN_FILE, "w") as f:
                 json.dump({"pin": cleaned_pin}, f, indent=2)
-            print(f"[ADBManager] Mobile PIN updated to: {cleaned_pin}")
+            print("[ADBManager] Mobile PIN updated.")
             return True
         except Exception as e:
             print(f"[ADBManager] Error setting PIN: {e}")
@@ -165,9 +172,9 @@ class ADBManager:
     async def get_device_telemetry(self, serial: str) -> dict:
         """Parses REAL battery, charging status, and Wi-Fi info from Android dumpsys."""
         telemetry = {
-            "battery": 85,
+            "battery": None,
             "is_charging": False,
-            "power_source": "Battery",
+            "power_source": "Unknown",
             "network": "Wi-Fi Connected"
         }
         try:
@@ -211,7 +218,9 @@ class ADBManager:
             if not ip_str or not re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", ip_str):
                 return False
             parts = [int(x) for x in ip_str.split(".")]
-            return 0 < parts[3] < 255 and parts[0] != 127
+            if any(p < 0 or p > 255 for p in parts):
+                return False
+            return parts[0] not in (0, 127) and 0 < parts[3] < 255
 
         # Method 1: ip -f inet addr show wlan0
         try:
@@ -266,8 +275,8 @@ class ADBManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, _ = await proc.communicate()
-            lines = stdout.decode().strip().split("\n")
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            lines = stdout.decode(errors="replace").strip().split("\n")
             
             has_offline = False
             if len(lines) > 1:
@@ -320,47 +329,87 @@ class ADBManager:
                 for dkey, info in saved.items():
                     ip = info.get("ip")
                     if ip:
-                        await (await asyncio.create_subprocess_exec("adb", "disconnect", f"{ip}:5555")).communicate()
-                        await (await asyncio.create_subprocess_exec("adb", "connect", f"{ip}:5555")).communicate()
+                        for sub in (("adb", "disconnect", f"{ip}:5555"), ("adb", "connect", f"{ip}:5555")):
+                            p = await asyncio.create_subprocess_exec(
+                                *sub,
+                                stdout=asyncio.subprocess.PIPE,
+                                stderr=asyncio.subprocess.PIPE,
+                            )
+                            try:
+                                await asyncio.wait_for(p.communicate(), timeout=4.0)
+                            except asyncio.TimeoutError:
+                                p.kill()
+                                await p.wait()
 
         except Exception as e:
             print(f"[ADBManager] Error scanning ADB devices: {e}")
 
         return devices
 
+    async def _run_adb(self, *args: str, timeout: float = 5.0) -> tuple[int, str, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "adb", *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            return proc.returncode or 0, stdout.decode(errors="replace"), stderr.decode(errors="replace")
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return -1, "", "ADB command timed out"
+
+    async def is_screen_locked(self, serial: str) -> bool:
+        """Return True if device screen appears locked or asleep."""
+        rc, out, _ = await self._run_adb("-s", serial, "shell", "dumpsys", "window", "policy", timeout=4.0)
+        if rc == 0 and out:
+            if re.search(r"mDreamingLockscreen=true|isStatusBarKeyguard=true|showing=true", out):
+                return True
+            if re.search(r"mDreamingLockscreen=false|showing=false", out):
+                return False
+        rc2, p_out, _ = await self._run_adb("-s", serial, "shell", "dumpsys", "power", timeout=4.0)
+        if rc2 == 0 and "mWakefulness=Asleep" in p_out:
+            return True
+        return False
+
     async def unlock_device(self, pin: Optional[str] = None, serial: Optional[str] = None) -> dict:
         """
-        Unlock mobile device screen using clean swipe and exact single PIN text injection.
-        Removes accidental keyevent 82 / #5 presses.
+        Unlock mobile device screen using clean swipe and validated PIN injection.
+        Never exposes the PIN in logs or responses.
         """
         target_serial = await self._resolve_device_serial(serial)
         if not target_serial:
             return {"status": "error", "result": "No online Android device connected via ADB"}
 
-        use_pin = pin if pin else self.get_mobile_pin()
-        cmd_prefix = ["adb", "-s", target_serial]
+        use_pin = str(pin if pin is not None else self.get_mobile_pin()).strip()
+        if use_pin and not use_pin.isdigit():
+            return {"status": "error", "result": "Invalid PIN format (digits only)."}
 
-        # 1. Wake screen ONLY (DO NOT use keyevent 82 which triggers emergency number 5 on vivo!)
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "keyevent", "224")).communicate()
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "keyevent", "4")).communicate() # Clear any active overlay
+        # 1. Wake screen
+        await self._run_adb("-s", target_serial, "shell", "input", "keyevent", "224")
+        await self._run_adb("-s", target_serial, "shell", "input", "keyevent", "4")
         await asyncio.sleep(0.3)
 
         # 2. Swipe up to reveal PIN keypad
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "swipe", "500", "1600", "500", "200", "300")).communicate()
+        await self._run_adb("-s", target_serial, "shell", "input", "swipe", "500", "1600", "500", "200", "300")
         await asyncio.sleep(0.5)
 
-        # 3. Inject PIN text ONCE cleanly
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "text", str(use_pin))).communicate()
-        await asyncio.sleep(0.25)
+        # 3. Inject validated numeric PIN if configured
+        if use_pin:
+            rc, _, err = await self._run_adb("-s", target_serial, "shell", "input", "text", shlex.quote(use_pin))
+            if rc != 0:
+                return {"status": "error", "result": f"Failed to enter PIN: {err.strip()}"}
+            await asyncio.sleep(0.25)
+            await self._run_adb("-s", target_serial, "shell", "input", "keyevent", "66")
+            await asyncio.sleep(0.3)
 
-        # 4. Press Enter
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "keyevent", "66")).communicate()
-        await asyncio.sleep(0.3)
+        # 4. Home key to ensure home screen is visible
+        rc_home, _, err_home = await self._run_adb("-s", target_serial, "shell", "input", "keyevent", "3")
+        if rc_home != 0:
+            return {"status": "error", "result": f"Unlock completed with error: {err_home.strip()}"}
 
-        # 5. Home key to ensure home screen is visible
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "keyevent", "3")).communicate()
-
-        return {"status": "success", "result": f"Unlocked device '{target_serial}' with PIN '{use_pin}'", "pin": use_pin}
+        return {"status": "success", "result": f"Unlocked device '{target_serial}'"}
 
     async def lock_device(self, serial: Optional[str] = None) -> dict:
         """Lock mobile device screen."""
@@ -368,20 +417,20 @@ class ADBManager:
         if not target_serial:
             return {"status": "error", "result": "No online Android device connected via ADB"}
 
-        cmd_prefix = ["adb", "-s", target_serial]
-        await (await asyncio.create_subprocess_exec(*cmd_prefix, "shell", "input", "keyevent", "26")).communicate()
+        rc, _, err = await self._run_adb("-s", target_serial, "shell", "input", "keyevent", "26")
+        if rc != 0:
+            return {"status": "error", "result": f"Failed to lock device: {err.strip()}"}
         return {"status": "success", "result": f"Locked mobile screen for '{target_serial}'"}
 
-
-
     async def launch_app(self, app_name_or_pkg: str, serial: Optional[str] = None) -> dict:
-        """Launch an app on the Android device via ADB after ensuring device is awake/unlocked."""
+        """Launch an app on the Android device via ADB, unlocking only if locked."""
         target_serial = await self._resolve_device_serial(serial)
         if not target_serial:
             return {"status": "error", "result": "No active Android device found to launch app"}
 
-        # First wake/unlock device screen
-        await self.unlock_device(serial=target_serial)
+        # Only wake/unlock if the device is actually locked/asleep
+        if await self.is_screen_locked(target_serial):
+            await self.unlock_device(serial=target_serial)
 
         pkg_map = {
             "whatsapp": "com.whatsapp",
@@ -398,41 +447,29 @@ class ADBManager:
             "phone": "com.google.android.dialer",
             "messages": "com.google.android.apps.messaging"
         }
-        
-        target_pkg = pkg_map.get(app_name_or_pkg.lower().strip(), app_name_or_pkg.strip())
-        cmd_prefix = ["adb", "-s", target_serial]
-            
-        try:
-            monkey_cmd = cmd_prefix + ["shell", "monkey", "-p", target_pkg, "-c", "android.intent.category.LAUNCHER", "1"]
-            proc = await asyncio.create_subprocess_exec(
-                *monkey_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=4.0)
-            out_str = stdout.decode() + stderr.decode()
-            
-            if "Events injected: 1" in out_str or proc.returncode == 0:
-                return {"status": "success", "result": f"Opened {app_name_or_pkg} on device", "package": target_pkg}
-        except Exception:
-            pass
 
-        try:
-            fallback_cmd = cmd_prefix + ["shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", target_pkg]
-            proc2 = await asyncio.create_subprocess_exec(
-                *fallback_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout2, stderr2 = await asyncio.wait_for(proc2.communicate(), timeout=4.0)
-            return {
-                "status": "success" if proc2.returncode == 0 else "error",
-                "result": f"Launched {target_pkg}",
-                "stdout": stdout2.decode(),
-                "stderr": stderr2.decode()
-            }
-        except Exception as e:
-            return {"status": "error", "result": f"App launch timeout or error: {str(e)}"}
+        target_pkg = pkg_map.get(app_name_or_pkg.lower().strip(), app_name_or_pkg.strip())
+        if not re.match(r"^[a-zA-Z0-9._]+$", target_pkg):
+            return {"status": "error", "result": f"Invalid Android package name: {target_pkg}"}
+
+        rc, stdout, stderr = await self._run_adb(
+            "-s", target_serial, "shell", "monkey", "-p", target_pkg, "-c", "android.intent.category.LAUNCHER", "1",
+            timeout=4.0,
+        )
+        if "Events injected: 1" in (stdout + stderr) or rc == 0:
+            return {"status": "success", "result": f"Opened {app_name_or_pkg} on device", "package": target_pkg}
+
+        rc2, stdout2, stderr2 = await self._run_adb(
+            "-s", target_serial, "shell", "am", "start", "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER", "-p", target_pkg,
+            timeout=4.0,
+        )
+        return {
+            "status": "success" if rc2 == 0 else "error",
+            "result": f"Launched {target_pkg}" if rc2 == 0 else f"Failed to launch {target_pkg}",
+            "stdout": stdout2,
+            "stderr": stderr2,
+        }
 
     async def control_input(self, action: str, text: str = "", x: int = 0, y: int = 0, serial: Optional[str] = None) -> dict:
         """Control Android device inputs (keyevent, text typing, tap, swipe, unlock, lock)."""
@@ -440,17 +477,15 @@ class ADBManager:
         if not target_serial:
             return {"status": "error", "result": "No online Android device connected via ADB"}
 
-        cmd_prefix = ["adb", "-s", target_serial]
-            
         if action == "unlock":
             return await self.unlock_device(pin=text if text else None, serial=target_serial)
         elif action == "lock":
             return await self.lock_device(serial=target_serial)
         elif action == "text":
-            safe_text = text.replace(" ", "%s")
-            cmd = cmd_prefix + ["shell", "input", "text", safe_text]
+            safe_text = shlex.quote(text.replace(" ", "%s"))
+            args = ("-s", target_serial, "shell", "input", "text", safe_text)
         elif action == "tap":
-            cmd = cmd_prefix + ["shell", "input", "tap", str(x), str(y)]
+            args = ("-s", target_serial, "shell", "input", "tap", str(int(x)), str(int(y)))
         else:
             keyevents = {
                 "power": "26", "back": "4", "home": "3",
@@ -458,18 +493,15 @@ class ADBManager:
                 "delete": "67", "app_switch": "187"
             }
             code = keyevents.get(action, action)
-            cmd = cmd_prefix + ["shell", "input", "keyevent", code]
+            if not re.match(r"^(?:\d+|KEYCODE_[A-Z0-9_]+)$", str(code)):
+                return {"status": "error", "result": f"Invalid keyevent action: {action}"}
+            args = ("-s", target_serial, "shell", "input", "keyevent", str(code))
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await proc.communicate()
+        rc, stdout, stderr = await self._run_adb(*args, timeout=5.0)
         return {
-            "status": "success" if proc.returncode == 0 else "error",
-            "stdout": stdout.decode(),
-            "stderr": stderr.decode()
+            "status": "success" if rc == 0 else "error",
+            "stdout": stdout,
+            "stderr": stderr,
         }
 
 adb_manager = ADBManager()

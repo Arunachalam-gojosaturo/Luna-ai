@@ -23,6 +23,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Desktop Environment",
     "Topic :: System :: Operating System",
 ]
@@ -38,13 +40,14 @@ dependencies = [
     "psutil>=5.9.0",
     "SpeechRecognition>=3.10.0",
     "pydub>=0.25.0",
+    "audioop-lts>=0.2.2; python_version >= '3.13'",
     "python-multipart>=0.0.6",
     "sqlalchemy>=2.0",
     "asyncpg>=0.29.0",
     "pgvector>=0.2.0",
     "groq>=0.10.0",
     "openai>=1.0.0",
-    "webrtcvad>=4.3.2",
+    "webrtcvad-wheels>=2.0.14.post1",
     "beautifulsoup4>=4.12.0",
     "markdownify>=0.11.0",
     "chromadb>=0.4.0",
@@ -82,10 +85,11 @@ Issues = "https://github.com/Arunachalam-gojosaturo/Luna-ai/issues"
 
 [project.scripts]
 luna-ai = "luna_desktop:launch_native_qt_app"
-luna-cli = "luna_cli_enhanced:main"
+luna-cli = "luna_cli_enhanced:cli_entrypoint"
 
 [tool.setuptools]
-packages = ["backend", "backend.agents", "backend.api", "backend.core", "backend.memory", "backend.providers", "backend.tools", "backend.voice", "backend.config", "scripts"]
+py-modules = ["luna_desktop", "luna_cli_enhanced", "cli", "cli_config", "cli_utils", "cli_examples", "server"]
+packages = ["backend", "backend.agents", "backend.api", "backend.core", "backend.memory", "backend.providers", "backend.tools", "backend.utils", "backend.voice", "backend.config"]
 
 [tool.black]
 line-length = 100

@@ -7,19 +7,22 @@ import os
 from pathlib import Path
 
 
+def _resolve_xdg_dir(env_var: str, fallback_rel: str) -> Path:
+    val = os.environ.get(env_var, "")
+    if val and os.path.isabs(val):
+        base = Path(val) / "luna-os"
+    else:
+        base = Path.home() / fallback_rel / "luna-os"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
 def get_data_dir() -> Path:
     """
     Get XDG_DATA_HOME path or ~/.local/share/luna-os
     Used for databases, cache, runtime data
     """
-    xdg_data = os.environ.get('XDG_DATA_HOME')
-    if xdg_data:
-        data_dir = Path(xdg_data) / 'luna-os'
-    else:
-        data_dir = Path.home() / '.local' / 'share' / 'luna-os'
-    
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir
+    return _resolve_xdg_dir("XDG_DATA_HOME", ".local/share")
 
 
 def get_config_dir() -> Path:
@@ -27,14 +30,7 @@ def get_config_dir() -> Path:
     Get XDG_CONFIG_HOME path or ~/.config/luna-os
     Used for configuration files
     """
-    xdg_config = os.environ.get('XDG_CONFIG_HOME')
-    if xdg_config:
-        config_dir = Path(xdg_config) / 'luna-os'
-    else:
-        config_dir = Path.home() / '.config' / 'luna-os'
-    
-    config_dir.mkdir(parents=True, exist_ok=True)
-    return config_dir
+    return _resolve_xdg_dir("XDG_CONFIG_HOME", ".config")
 
 
 def get_cache_dir() -> Path:
@@ -42,14 +38,7 @@ def get_cache_dir() -> Path:
     Get XDG_CACHE_HOME path or ~/.cache/luna-os
     Used for temporary files and cache
     """
-    xdg_cache = os.environ.get('XDG_CACHE_HOME')
-    if xdg_cache:
-        cache_dir = Path(xdg_cache) / 'luna-os'
-    else:
-        cache_dir = Path.home() / '.cache' / 'luna-os'
-    
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir
+    return _resolve_xdg_dir("XDG_CACHE_HOME", ".cache")
 
 
 def get_database_path() -> Path:

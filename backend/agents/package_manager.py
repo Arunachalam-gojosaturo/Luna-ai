@@ -25,15 +25,15 @@ class PackageManagerAgent:
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
+            stderr=asyncio.subprocess.STDOUT
         )
-        
+
         while True:
             line = await process.stdout.readline()
             if not line:
                 break
-            await task_manager.update_progress(task_id, line.decode().strip())
-            
+            await task_manager.update_progress(task_id, line.decode(errors="replace").strip())
+
         await process.wait()
         return process.returncode == 0
 
@@ -41,49 +41,44 @@ class PackageManagerAgent:
         results = []
         for pm in self.detected_managers:
             try:
-                cmd = [pm, "-Ss", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "search", package_name]
+                cmd = [pm, "-Ss", "--", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "search", "--", package_name]
                 process = await asyncio.create_subprocess_exec(
                     *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
                 )
                 stdout, _ = await process.communicate()
                 if stdout:
-                    results.append(f"--- {pm} results ---\n{stdout.decode()[:500]}...\n")
+                    results.append(f"--- {pm} results ---\n{stdout.decode(errors='replace')[:500]}...\n")
             except Exception:
                 pass
-                
+
         if not results:
             return f"No results found for {package_name} in any package manager."
         return "\n".join(results)
 
     async def _install_task(self, package_name: str, task_id: str):
         await task_manager.update_progress(task_id, f"Resolving dependencies for {package_name}...")
-        
-        # We need user confirmation before proceeding with actual installation
-        # For yay/pacman we usually add --noconfirm, but we want LUNA to confirm first.
+
         confirmed = await task_manager.request_confirmation(task_id, f"Are you sure you want to install '{package_name}'?")
         if not confirmed:
             raise Exception("Installation cancelled by user.")
-            
+
         await task_manager.update_progress(task_id, "Downloading and installing...")
-        
+
         success = False
         for pm in self.detected_managers:
             await task_manager.update_progress(task_id, f"Trying {pm}...")
-            cmd = [pm, "-S", "--noconfirm", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "install", "-y", package_name]
-            
-            # Since this requires sudo for pacman, let's assume we use pkexec or the user runs LUNA as a service with rights.
-            # For this prototype, we'll prefix sudo for pacman.
+            cmd = [pm, "-S", "--noconfirm", "--", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "install", "-y", "--", package_name]
             if pm == "pacman":
-                cmd = ["sudo", "-n"] + cmd  # -n for non-interactive sudo (fails if password required)
-                
+                cmd = ["sudo", "-n"] + cmd
+
             if await self.run_command_live(cmd, task_id):
                 success = True
                 await task_manager.update_progress(task_id, f"Successfully installed {package_name} using {pm}.")
                 break
-                
+
         if not success:
             raise Exception(f"Failed to install {package_name} across all available package managers.")
-            
+
         return f"Successfully installed {package_name}"
 
     async def install_package(self, package_name: str) -> str:
@@ -96,18 +91,18 @@ class PackageManagerAgent:
         confirmed = await task_manager.request_confirmation(task_id, f"WARNING: Destructive action. Remove '{package_name}'?")
         if not confirmed:
             raise Exception("Removal cancelled by user.")
-            
+
         success = False
         for pm in self.detected_managers:
-            cmd = [pm, "-Rns", "--noconfirm", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "uninstall", "-y", package_name]
+            cmd = [pm, "-Rns", "--noconfirm", "--", package_name] if pm in ["pacman", "yay", "paru"] else ["flatpak", "uninstall", "-y", "--", package_name]
             if pm == "pacman":
                 cmd = ["sudo", "-n"] + cmd
-                
+
             if await self.run_command_live(cmd, task_id):
                 success = True
                 await task_manager.update_progress(task_id, f"Successfully removed {package_name}.")
                 break
-                
+
         if not success:
             raise Exception(f"Failed to remove {package_name}.")
         return f"Removed {package_name}"
@@ -119,38 +114,39 @@ class PackageManagerAgent:
 
     async def execute(self, command: str = "", *args, **kwargs) -> dict:
         intent = command or (args[0] if args else "")
-        words = intent.lower().split()
-        
-        # Package installation
+        raw_words = intent.split()
+        words = [w.lower() for w in raw_words]
+
+        # Package installation (preserve original case for AUR/Flatpak IDs and reject flag-like names)
         filler_words = {"the", "a", "an", "package", "app", "application", "for", "please"}
+
+        def _extract_pkg(start_idx: int) -> str:
+            idx = start_idx + 1
+            while idx < len(words) and words[idx] in filler_words:
+                idx += 1
+            if idx < len(raw_words):
+                candidate = raw_words[idx].strip("'\"")
+                if candidate and not candidate.startswith("-"):
+                    return candidate
+            return ""
+
         if "install" in words:
-            idx = words.index("install")
-            target_idx = idx + 1
-            while target_idx < len(words) and words[target_idx] in filler_words:
-                target_idx += 1
-            if target_idx < len(words):
-                pkg = words[target_idx].strip("'\"")
+            pkg = _extract_pkg(words.index("install"))
+            if pkg:
                 msg = await self.install_package(pkg)
-                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Install {pkg}", "msg": msg, "alreadyExecuted": True}
+                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Install {pkg}", "msg": msg, "stdout": msg, "alreadyExecuted": True}
         elif "remove" in words or "uninstall" in words:
             idx = words.index("remove") if "remove" in words else words.index("uninstall")
-            target_idx = idx + 1
-            while target_idx < len(words) and words[target_idx] in filler_words:
-                target_idx += 1
-            if target_idx < len(words):
-                pkg = words[target_idx].strip("'\"")
+            pkg = _extract_pkg(idx)
+            if pkg:
                 msg = await self.remove_package(pkg)
-                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Remove {pkg}", "msg": msg, "alreadyExecuted": True}
+                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Remove {pkg}", "msg": msg, "stdout": msg, "alreadyExecuted": True}
         elif "search" in words:
-            idx = words.index("search")
-            target_idx = idx + 1
-            while target_idx < len(words) and words[target_idx] in filler_words:
-                target_idx += 1
-            if target_idx < len(words):
-                pkg = words[target_idx].strip("'\"")
+            pkg = _extract_pkg(words.index("search"))
+            if pkg:
                 msg = await self.search_package(pkg)
-                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Search {pkg}", "msg": msg[:500], "alreadyExecuted": True}
-        
+                return {"status": "success", "action": "PACKAGE_MANAGER", "sysCommand": f"Search {pkg}", "msg": msg[:500], "stdout": msg[:500], "alreadyExecuted": True}
+
         return {"status": "error", "action": "NONE", "stderr": "Could not understand package manager intent.", "alreadyExecuted": True}
 
     async def verify(self, execution_result: dict) -> bool:

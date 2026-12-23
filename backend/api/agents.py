@@ -3,7 +3,9 @@ import glob
 import subprocess
 import asyncio
 import mimetypes
-from fastapi import APIRouter, Response
+from typing import Optional
+from urllib.parse import urlparse
+from fastapi import APIRouter, Header, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import psutil
@@ -17,9 +19,11 @@ class BrowserRequest(BaseModel):
 
 @router.post("/browser")
 async def browser_agent(req: BrowserRequest):
-    # E.g. xdg-open for URL opening, or beautifulsoup for scraping
     if req.action == "open":
-        subprocess.Popen(["xdg-open", req.url])
+        parsed = urlparse(req.url.strip())
+        if parsed.scheme not in ("http", "https"):
+            return {"status": "error", "result": "Only http:// and https:// URLs are allowed."}
+        subprocess.Popen(["xdg-open", req.url.strip()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return {"status": "success", "result": f"Opened {req.url}"}
     return {"status": "success", "agent": "BrowserAgent", "result": "Action processed"}
 
@@ -32,16 +36,18 @@ class FileRequest(BaseModel):
 @router.post("/file")
 async def file_agent(req: FileRequest):
     try:
+        expanded = os.path.expanduser(req.path)
         if req.action == "read":
-            with open(req.path, "r") as f:
+            with open(expanded, "r", encoding="utf-8", errors="replace") as f:
                 return {"status": "success", "result": f.read()}
         elif req.action == "write":
-            with open(req.path, "w") as f:
+            with open(expanded, "w", encoding="utf-8") as f:
                 f.write(req.content)
-            return {"status": "success", "result": f"File {req.path} written."}
+            return {"status": "success", "result": f"File {expanded} written."}
         elif req.action == "search":
-            results = glob.glob(req.path, recursive=True)
+            results = glob.glob(expanded, recursive=True)
             return {"status": "success", "result": results}
+        return {"status": "error", "result": f"Unknown file action: {req.action}"}
     except Exception as e:
         return {"status": "error", "result": str(e)}
 
@@ -51,32 +57,46 @@ class TerminalRequest(BaseModel):
 
 @router.post("/terminal")
 async def terminal_agent(req: TerminalRequest):
+    proc = None
     try:
         proc = await asyncio.create_subprocess_shell(
             req.command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
-        stdout, stderr = await proc.communicate()
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
         return {
-            "status": "success",
-            "stdout": stdout.decode() if stdout else "",
-            "stderr": stderr.decode() if stderr else "",
+            "status": "success" if proc.returncode == 0 else "error",
+            "stdout": stdout.decode(errors="replace") if stdout else "",
+            "stderr": stderr.decode(errors="replace") if stderr else "",
             "exit_code": proc.returncode
         }
+    except asyncio.TimeoutError:
+        if proc:
+            proc.kill()
+            await proc.wait()
+        return {"status": "error", "result": "Command timed out after 30 seconds", "exit_code": -1}
     except Exception as e:
-         return {"status": "error", "result": str(e)}
+        return {"status": "error", "result": str(e)}
 
 # --- GitHub Agent ---
 class GithubRequest(BaseModel):
     action: str
     repo: str = ""
-    
+
 @router.post("/github")
 async def github_agent(req: GithubRequest):
     if req.action == "status":
-        proc = subprocess.run(["git", "-C", req.repo, "status"], capture_output=True, text=True)
-        return {"status": "success", "result": proc.stdout}
+        repo_path = os.path.expanduser(req.repo.strip() or ".")
+        if repo_path.startswith("-") or not os.path.isdir(repo_path):
+            return {"status": "error", "result": "Invalid repository directory"}
+        proc = await asyncio.to_thread(
+            subprocess.run, ["git", "-C", repo_path, "status"], capture_output=True, text=True, timeout=10
+        )
+        return {
+            "status": "success" if proc.returncode == 0 else "error",
+            "result": proc.stdout if proc.returncode == 0 else proc.stderr,
+        }
     return {"status": "success", "result": "Git action simulated."}
 
 # --- Media Agent ---
@@ -98,11 +118,13 @@ async def device_telemetry():
     cpu = psutil.cpu_percent()
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage('/')
+    bat = psutil.sensors_battery()
     return {
         "cpu": cpu,
         "ram": ram.percent,
         "disk": disk.percent,
-        "battery": 100 # Mock unless python-upower is used
+        "battery": round(bat.percent) if bat else None,
+        "charging": bool(bat.power_plugged) if bat else None,
     }
 
 # --- ADB Agent ---
@@ -162,6 +184,8 @@ async def adb_connect(req: ADBConnectRequest):
             else:
                 return {"status": "error", "stderr": f"Invalid target IP '{req.target}'. Subnet '.0' is not a valid device host IP."}
 
+        if not target or target.startswith("-"):
+            return {"status": "error", "stderr": "Invalid ADB target."}
         proc = await asyncio.create_subprocess_exec(
             "adb", "connect", target,
             stdout=asyncio.subprocess.PIPE,
@@ -187,14 +211,16 @@ async def adb_connect(req: ADBConnectRequest):
 @router.post("/adb/tcpip")
 async def adb_tcpip(req: ADBTcpIpRequest):
     try:
+        if not req.serial or req.serial.startswith("-") or not str(req.port).isdigit():
+            return {"status": "error", "stderr": "Invalid serial or port."}
         proc = await asyncio.create_subprocess_exec(
             "adb", "-s", req.serial, "tcpip", req.port,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
         stdout, stderr = await proc.communicate()
-        out = stdout.decode().strip()
-        err = stderr.decode().strip()
+        out = stdout.decode(errors="replace").strip()
+        err = stderr.decode(errors="replace").strip()
         success = proc.returncode == 0 or "restarting" in out.lower()
         return {"status": "success" if success else "error", "stdout": out, "stderr": err}
     except Exception as e:
@@ -203,15 +229,17 @@ async def adb_tcpip(req: ADBTcpIpRequest):
 @router.post("/adb/disconnect")
 async def adb_disconnect(req: ADBDisconnectRequest):
     try:
+        if not req.target or req.target.startswith("-"):
+            return {"status": "error", "stderr": "Invalid ADB target."}
         proc = await asyncio.create_subprocess_exec(
             "adb", "disconnect", req.target,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
         stdout, stderr = await proc.communicate()
-        out = stdout.decode().strip()
-        err = stderr.decode().strip()
-        return {"status": "success", "stdout": out, "stderr": err}
+        out = stdout.decode(errors="replace").strip()
+        err = stderr.decode(errors="replace").strip()
+        return {"status": "success" if proc.returncode == 0 else "error", "stdout": out, "stderr": err}
     except Exception as e:
         return {"status": "error", "result": str(e)}
 
@@ -299,42 +327,69 @@ async def status_whatsapp():
 # --- GitHub Agent ---
 from backend.agents.github_agent import github_agent
 
+
+def _extract_github_token(authorization: Optional[str], query_token: Optional[str]) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return (query_token or "").strip()
+
+
 @router.get("/github/repos")
-async def get_github_repos(token: str):
-    if not token:
+async def get_github_repos(
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    resolved = _extract_github_token(authorization, token)
+    if not resolved:
         return {"status": "error", "message": "Missing token"}
     try:
-        repos = await github_agent.get_user_repos(token)
+        repos = await github_agent.get_user_repos(resolved)
         return {"status": "success", "repos": repos}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 @router.get("/github/repo_details")
-async def get_github_repo_details(token: str, owner: str, repo: str):
-    if not token or not owner or not repo:
+async def get_github_repo_details(
+    owner: str,
+    repo: str,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    resolved = _extract_github_token(authorization, token)
+    if not resolved or not owner or not repo:
         return {"status": "error", "message": "Missing required parameters"}
     try:
-        details = await github_agent.get_repo_details(token, owner, repo)
+        details = await github_agent.get_repo_details(resolved, owner, repo)
         return {"status": "success", "details": details}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 @router.get("/github/profile")
-async def get_github_profile(token: str):
-    if not token:
+async def get_github_profile(
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    resolved = _extract_github_token(authorization, token)
+    if not resolved:
         return {"status": "error", "message": "Missing token"}
     try:
-        profile = await github_agent.get_user_profile(token)
+        profile = await github_agent.get_user_profile(resolved)
         return {"status": "success", "profile": profile}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 @router.get("/github/repo_extended")
-async def get_github_repo_extended(token: str, owner: str, repo: str):
-    if not token or not owner or not repo:
+async def get_github_repo_extended(
+    owner: str,
+    repo: str,
+    token: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+):
+    resolved = _extract_github_token(authorization, token)
+    if not resolved or not owner or not repo:
         return {"status": "error", "message": "Missing required parameters"}
     try:
-        extended = await github_agent.get_repo_extended_details(token, owner, repo)
+        extended = await github_agent.get_repo_extended_details(resolved, owner, repo)
         return {"status": "success", "extended": extended}
     except Exception as e:
         return {"status": "error", "message": str(e)}

@@ -1,8 +1,8 @@
 import os
+import json
 import asyncio
 import psutil
 import platform
-import subprocess
 from typing import Dict, Any
 
 class ContextEngine:
@@ -96,7 +96,7 @@ class ContextEngine:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, _ = await proc.communicate()
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
             if proc.returncode == 0 and stdout:
                 return stdout.decode().strip()
         except Exception:
@@ -111,7 +111,7 @@ class ContextEngine:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, _ = await proc.communicate()
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
             if proc.returncode == 0 and stdout:
                 try:
                     data = json.loads(stdout.decode())
@@ -129,14 +129,7 @@ class ContextEngine:
         return None
 
     async def get_current_state(self) -> Dict[str, Any]:
-        """Returns the most recently cached state with fresh mobile connection status."""
-        try:
-            from backend.utils.adb_manager import adb_manager
-            is_connected = await adb_manager.is_device_connected()
-            self._state["mobile_connected"] = is_connected
-            self._state["mobile_status"] = "Connected" if is_connected else "Disconnected (No mobile device detected via ADB)"
-        except Exception:
-            pass
+        """Returns the most recently cached state (updated every 2s by _poll_state)."""
         return dict(self._state)
 
     def get_system_context(self) -> dict:

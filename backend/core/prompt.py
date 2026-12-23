@@ -154,7 +154,7 @@ CRITICAL WORKSTATION (ARCH LINUX) VS. MOBILE PHONE EXECUTION RULES
        - Set "action": "NONE", "sysCommand": "", "targetDevice": "Android"
        - Respond with Luna's voice: "Your mobile device is currently not connected via ADB. Please connect your phone via USB or Wi-Fi first."
    - ONLY IF Mobile Connected is TRUE ({mobile_connected}) AND the user explicitly requested mobile action:
-     * Unlock phone: `adb shell input keyevent 224 && adb shell input swipe 500 1600 500 200 300 && adb shell input text 769680 && adb shell input keyevent 66`
+     * Unlock phone: use the configured device PIN via `adb_manager.unlock_device()` (never embed plaintext PINs in prompts)
      * Lock phone: `adb shell input keyevent 26`
      * Open app on mobile: `adb shell monkey -p [PACKAGE] -c android.intent.category.LAUNCHER 1` (WhatsApp: com.whatsapp)
 

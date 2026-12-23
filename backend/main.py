@@ -1,30 +1,27 @@
 import os
+from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
-from backend.api.routes import router
+from backend.api.routes import router, brain
 from backend.api.ws import router as ws_router
 from backend.api.mobile_portal import router as mobile_router, get_local_ip
 from backend.core.context_engine import context_engine
+from backend.core.voice_agent import voice_agent
 
 load_dotenv()
 
-app = FastAPI(title="LUNA OS X - AI Core")
 
-from backend.core.voice_agent import voice_agent
-
-@app.on_event("startup")
-async def startup_event():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     context_engine.start()
-    # Try to start voice agent natively for mic fallback
     try:
         voice_agent.start_background_listening()
     except Exception as e:
         print(f"Failed to start native mic: {e}")
-    
-    # Start WhatsApp Agent
+
     try:
         from backend.agents.whatsapp_agent import whatsapp_manager
         whatsapp_manager.start()
@@ -32,29 +29,39 @@ async def startup_event():
     except Exception as e:
         print(f"Failed to start WhatsApp agent: {e}")
 
-    # Mobile Port Announcement
     try:
         import qrcode
         ip = get_local_ip()
         mobile_url = f"http://{ip}:3000/mobile"
-        print("\n" + "="*50)
+        print("\n" + "=" * 50)
         print(f"📱 LUNA MOBILE PORT READY: {mobile_url}")
         print("Scan with phone on same Wi-Fi/Hotspot:")
         qr = qrcode.QRCode()
         qr.add_data(mobile_url)
         qr.print_ascii(invert=True)
-        print("="*50 + "\n")
+        print("=" * 50 + "\n")
     except Exception as e:
         print(f"Mobile banner notice: {e}")
 
-@app.on_event("shutdown")
-async def shutdown_event():
+    yield
+
     context_engine.stop()
+    try:
+        voice_agent.stop_background_listening()
+    except Exception:
+        pass
+    try:
+        await brain.provider_manager.close()
+    except Exception:
+        pass
     try:
         from backend.agents.whatsapp_agent import whatsapp_manager
         whatsapp_manager.stop()
     except Exception:
         pass
+
+
+app = FastAPI(title="LUNA OS X - AI Core", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -73,5 +80,8 @@ if os.path.exists("public/assets"):
     app.mount("/assets", StaticFiles(directory="public/assets"), name="assets")
 
 if __name__ == "__main__":
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=3000, reload=True)
+    host = os.getenv("LUNA_HOST", "127.0.0.1")
+    port = int(os.getenv("LUNA_PORT", "3000"))
+    reload_flag = os.getenv("LUNA_RELOAD", "0") == "1"
+    uvicorn.run("backend.main:app", host=host, port=port, reload=reload_flag)
 

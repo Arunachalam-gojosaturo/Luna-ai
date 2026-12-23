@@ -11,7 +11,6 @@ depends=(
     'nodejs'
     'npm'
     'python'
-    'python-pip'
     'python-fastapi'
     'uvicorn'
     'python-pydantic'
@@ -23,10 +22,20 @@ depends=(
     'python-pyqt6'
     'python-pyqt6-webengine'
     'python-qrcode'
+    'python-pillow'
     'mpv'
     'xdg-utils'
     'polkit'
     'qt6-webengine'
+    'libsndfile'
+    'jq'
+    'wl-clipboard'
+    'libnotify'
+)
+makedepends=(
+    'git'
+    'nodejs'
+    'npm'
 )
 optdepends=(
     'scrcpy: Wireless Android screen mirroring'
@@ -57,7 +66,8 @@ package() {
     # Copy core codebase
     cp -r backend assets cli.py cli_config.py cli_examples.py cli_utils.py \
           generate_reports.py luna_cli_enhanced.py luna_desktop.py server.py \
-          package.json pyproject.toml requirements.txt public src dist node_modules scripts "$pkgdir/opt/luna-ai/"
+          package.json pyproject.toml requirements.txt public dist scripts "$pkgdir/opt/luna-ai/"
+    chmod 755 "$pkgdir/opt/luna-ai/scripts/luna_hypr_ai.sh" 2>/dev/null || true
 
     # Install launcher script for GUI
     cat << 'EOF' > "$pkgdir/usr/bin/luna-ai"
@@ -77,6 +87,13 @@ cd /opt/luna-ai
 exec python3 luna_cli_enhanced.py "$@"
 EOF
     chmod 755 "$pkgdir/usr/bin/luna-cli"
+
+    # Install Hyprland quick-action launcher
+    cat << 'EOF' > "$pkgdir/usr/bin/luna-hypr"
+#!/usr/bin/env bash
+exec /opt/luna-ai/scripts/luna_hypr_ai.sh "$@"
+EOF
+    chmod 755 "$pkgdir/usr/bin/luna-hypr"
 
     # Install Desktop Entry
     cat << 'EOF' > "$pkgdir/usr/share/applications/Luna-AI.desktop"

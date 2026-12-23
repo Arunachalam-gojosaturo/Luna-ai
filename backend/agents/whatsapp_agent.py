@@ -56,9 +56,8 @@ class WhatsAppAgentManager:
             except Exception:
                 pass
         
-        # If we have auth, it's either connected or connecting
-        # If we have qr_data, we are not connected and displaying qr
-        connected = has_auth and (qr_data is None)
+        # Only report connected when the bridge process is actually running
+        connected = is_running and has_auth and (qr_data is None)
 
         return {
             "is_running": is_running,

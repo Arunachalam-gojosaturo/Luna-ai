@@ -19,7 +19,7 @@ async def download_apk():
         os.path.join(root_dir, "dist", "LunaController.apk"),
         os.path.join(root_dir, "mobile_app", "LunaController.apk"),
         "/opt/luna-ai/public/LunaController.apk",
-        "/home/arunachalam/Luna-ai/public/LunaController.apk"
+        os.path.expanduser("~/.local/share/luna-ai/public/LunaController.apk"),
     ]
     for apk_path in candidate_paths:
         if os.path.exists(apk_path):
@@ -916,7 +916,7 @@ async def mobile_portal_view(request: Request):
       <!-- Quick Action Chips -->
       <div class="chip-scroll">
         <div class="cyber-chip" onclick="execSystem('loginctl lock-session || hyprlock', 'Locked PC')">🔒 Lock PC</div>
-        <div class="cyber-chip" onclick="execSystem('code /home/arunachalam/Luna-ai', 'Opened VS Code')">🧑‍💻 VS Code</div>
+        <div class="cyber-chip" onclick="execSystem('code .', 'Opened VS Code')">🧑‍💻 VS Code</div>
         <div class="cyber-chip" onclick="controlMedia('play-pause')">⏯️ Play/Pause</div>
         <div class="cyber-chip" onclick="execSystem('grim /tmp/luna-shot.png', 'Screenshot Saved')">📸 Screenshot</div>
         <div class="cyber-chip" onclick="execSystem('firefox', 'Opened Firefox')">🦊 Firefox</div>
@@ -975,7 +975,7 @@ async def mobile_portal_view(request: Request):
           <span>WORKSTATION APP LAUNCHER</span>
         </div>
         <div class="grid-4x">
-          <button class="control-btn" onclick="execSystem('code /home/arunachalam/Luna-ai', 'VS Code')">
+          <button class="control-btn" onclick="execSystem('code .', 'VS Code')">
             <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             <span>VS Code</span>
           </button>
@@ -1035,7 +1035,7 @@ async def mobile_portal_view(request: Request):
           <span>ARCH LINUX SHELL (LIVE)</span>
           <button onclick="clearTerminal()" style="background: none; border: 1px solid var(--border-cyan); color: var(--cyan); font-family: 'Orbitron'; font-size: 9px; padding: 2px 8px; border-radius: 4px;">CLEAR</button>
         </div>
-        <div class="term-window" id="terminalOutput">arunachalam@arch-workstation:~$ ready for remote commands...</div>
+        <div class="term-window" id="terminalOutput">luna@workstation:~$ ready for remote commands...</div>
         <div class="input-row" style="margin-top: 10px;">
           <input type="text" id="termInput" class="cyber-input" style="font-family: 'JetBrains Mono'; font-size: 12px;" placeholder="e.g. uname -a, git status, uptime..." autocomplete="off">
           <button class="cyber-btn-icon" onclick="execTerminal()" title="Run Command">
@@ -1378,14 +1378,31 @@ async def mobile_portal_view(request: Request):
       statusLabel.innerText = text;
     }}
 
+    function renderSpeechConsole(userText, lunaText) {{
+      const speechConsole = document.getElementById("speechConsole");
+      speechConsole.textContent = "";
+      if (userText !== null) {{
+        const uLabel = document.createElement("span");
+        uLabel.className = "speech-label";
+        uLabel.textContent = "You:";
+        speechConsole.appendChild(uLabel);
+        speechConsole.appendChild(document.createTextNode(userText + "\\n"));
+      }}
+      const lLabel = document.createElement("span");
+      lLabel.className = "speech-label";
+      lLabel.textContent = "Luna:";
+      speechConsole.appendChild(lLabel);
+      speechConsole.appendChild(document.createTextNode(lunaText));
+    }}
+
     // SEND COMMAND TO PC LUNA
     async function sendAICommand(query) {{
       if (!query || !query.trim()) return;
       triggerHaptic(30);
       setReactorState("thinking", "NEURAL CORE PROCESSING...");
-      
+
       const speechConsole = document.getElementById("speechConsole");
-      speechConsole.innerHTML = `<span class="speech-label">You:</span>${{query}}\\n<span class="speech-label">🌙 Luna:</span>Thinking...`;
+      renderSpeechConsole(query, "Thinking...");
 
       const keys = getStoredSettings();
 
@@ -1407,7 +1424,7 @@ async def mobile_portal_view(request: Request):
 
         const data = await res.json();
         const speech = data.speech || "Command acknowledged.";
-        speechConsole.innerHTML = `<span class="speech-label">You:</span>${{query}}\\n<span class="speech-label">🌙 Luna:</span>${{speech}}`;
+        renderSpeechConsole(query, speech);
 
         setReactorState("speaking", "LUNA TRANSMITTING...");
 
@@ -1424,8 +1441,8 @@ async def mobile_portal_view(request: Request):
           }}).catch(console.error);
         }}
 
-        // Execute returned system command if present
-        if (data.sysCommand && data.sysCommand.trim() !== "") {{
+        // Execute returned system command only if backend has not already executed it
+        if (data.sysCommand && data.sysCommand.trim() !== "" && !data.alreadyExecuted) {{
           fetch("/api/luna/execute", {{
             method: "POST",
             headers: {{ "Content-Type": "application/json" }},
@@ -1438,7 +1455,7 @@ async def mobile_portal_view(request: Request):
         }}, 4000);
 
       }} catch (e) {{
-        speechConsole.innerHTML += "\\n[Workstation link offline]: " + e.message;
+        speechConsole.textContent += "\\n[Workstation link offline]: " + e.message;
         setReactorState("idle", "WORKSTATION LINK OFFLINE");
       }}
     }}
@@ -1572,7 +1589,13 @@ async def mobile_portal_view(request: Request):
           headers: {{ "Content-Type": "application/json" }},
           body: JSON.stringify({{ sysCommand: cmd, category: "SYSTEM_MANAGEMENT" }})
         }});
-        document.getElementById("speechConsole").innerHTML = `<span class="speech-label">⚡ Action:</span>Executed ${{label}}`;
+        const speechConsole = document.getElementById("speechConsole");
+        speechConsole.textContent = "";
+        const labelEl = document.createElement("span");
+        labelEl.className = "speech-label";
+        labelEl.textContent = "Action:";
+        speechConsole.appendChild(labelEl);
+        speechConsole.appendChild(document.createTextNode("Executed " + label));
       }} catch (e) {{
         alert("Command failed: " + e.message);
       }}
@@ -1624,7 +1647,7 @@ async def mobile_portal_view(request: Request):
     }}
 
     function clearTerminal() {{
-      document.getElementById("terminalOutput").innerText = "arunachalam@arch-workstation:~$ ";
+      document.getElementById("terminalOutput").innerText = "luna@workstation:~$ ";
     }}
 
     document.getElementById("termInput").addEventListener("keydown", (e) => {{

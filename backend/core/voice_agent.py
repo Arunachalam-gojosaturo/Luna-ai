@@ -1,3 +1,5 @@
+import re
+import time
 import speech_recognition as sr
 import threading
 import asyncio
@@ -20,47 +22,48 @@ class VoiceAgent:
         self.last_speaking_time = 0
 
     def set_speaking(self, speaking: bool):
-        import time
         self.is_speaking = speaking
+        self.last_speaking_time = time.time()
         if speaking:
             print("[Voice] Suspended mic - Luna is speaking")
         else:
-            self.last_speaking_time = time.time()
             print("[Voice] Resumed mic")
 
     def start_background_listening(self):
-        if self.is_listening or not self.microphone: 
+        if self.is_listening or not self.microphone:
+            return
+        try:
+            self.main_loop = asyncio.get_running_loop()
+            with self.microphone as source:
+                self.recognizer.adjust_for_ambient_noise(source)
+        except Exception as e:
+            self.is_listening = False
+            print(f"[Voice] Failed to start background listener: {e}")
             return
         self.is_listening = True
-        
-        self.main_loop = asyncio.get_running_loop()
-        
-        with self.microphone as source:
-            self.recognizer.adjust_for_ambient_noise(source)
-            
+
         def callback(recognizer, audio):
-            import time
             if self.is_speaking:
                 if time.time() - self.last_speaking_time > 15.0:
                     print("[Voice] Failsafe: Resetting speaking lock (15s timeout)")
                     self.is_speaking = False
                 else:
                     return
-            
+
             if time.time() - self.last_speaking_time < 2.0:
                 return
-                
+
             try:
                 text = recognizer.recognize_google(audio).lower()
                 print(f"[Voice] Heard: {text}")
-                
-                # Check for wake word
-                wake_words = ["luna wake up", "luna"]
+
+                # Check for wake word using word boundaries (avoids matching 'lunar'/'lunatic')
+                wake_patterns = [r"\bluna\s+wake\s+up\b", r"\bluna\b"]
                 found_wake = False
-                for w in wake_words:
-                    if w in text:
+                for pattern in wake_patterns:
+                    if re.search(pattern, text):
                         found_wake = True
-                        text = text.replace(w, "").strip()
+                        text = re.sub(pattern, "", text, count=1).strip()
                         break
                 
                 if found_wake:

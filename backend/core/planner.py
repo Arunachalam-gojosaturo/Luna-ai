@@ -1,3 +1,4 @@
+import re
 from enum import Enum
 from typing import List
 from pydantic import BaseModel
@@ -41,7 +42,7 @@ class Planner:
         is_question = (
             text.endswith("?") or
             any(text_lower.startswith(q) for q in question_starters) or
-            any(cw in text_lower for cw in conversational_words) or
+            any(re.search(rf"\b{re.escape(cw)}\b", text_lower) for cw in conversational_words) or
             "tell me" in text_lower or
             "explain" in text_lower
         )

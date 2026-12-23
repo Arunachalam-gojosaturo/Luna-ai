@@ -45,18 +45,21 @@ export default function DeviceEcosystem({
   const fetchRealADBDevices = async () => {
     try {
       const response = await fetch("http://localhost:3000/api/agents/adb/devices");
+      if (!response.ok) return;
       const data = await response.json();
       if (data.status === "success") {
         setRealDevices(data.devices);
         if (data.devices.length > 0) {
-          if (!selectedRealDevice) {
-            setSelectedRealDevice(data.devices[0].serial);
-          }
-          // Auto-populate IP input from active device telemetry
+          setSelectedRealDevice((prev) => prev || data.devices[0].serial);
           const deviceWithIp = data.devices.find((d: any) => d.ip && !d.ip.endsWith(".0") && !d.ip.endsWith(".255"));
-          if (deviceWithIp && (!adbIp || adbIp.endsWith(".0") || adbIp === "192.168.1.100")) {
-            setAdbIp(deviceWithIp.ip);
-            localStorage.setItem("adbIp", deviceWithIp.ip);
+          if (deviceWithIp) {
+            setAdbIp((prev) => {
+              if (!prev || prev.endsWith(".0") || prev === "192.168.1.100") {
+                try { localStorage.setItem("adbIp", deviceWithIp.ip); } catch {}
+                return deviceWithIp.ip;
+              }
+              return prev;
+            });
           }
         }
       }
@@ -139,14 +142,15 @@ export default function DeviceEcosystem({
     }
   };
 
-  const handleAdbScrcpy = async () => {
+  const handleAdbScrcpy = async (targetOverride?: string) => {
     try {
-      const target = selectedRealDevice || `${adbIp}:${adbPort}`;
+      const target = targetOverride || selectedRealDevice || `${adbIp}:${adbPort}`;
       const response = await fetch("http://localhost:3000/api/agents/adb/scrcpy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target })
       });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (data.status === "success") {
         setAdbStatus(`Launched scrcpy mirror for ${target}`);
@@ -430,7 +434,7 @@ export default function DeviceEcosystem({
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           setSelectedRealDevice(d.serial);
-                                          handleAdbScrcpy();
+                                          handleAdbScrcpy(d.serial);
                                         }}
                                         className="px-2 py-0.5 rounded bg-cyan-600 hover:bg-cyan-550 text-white text-[8px] font-bold font-mono tracking-wider cursor-pointer flex items-center gap-0.5"
                                       >

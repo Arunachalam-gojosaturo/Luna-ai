@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import shutil
 import time
@@ -23,23 +24,29 @@ class SystemController:
 
     def switch_workspace(self, workspace_num: int) -> bool:
         """Switches to a specific workspace (1-indexed)."""
-        if "hyprland" in self.desktop or shutil.which("hyprctl"):
+        if workspace_num < 1:
+            return False
+        if "hyprland" in self.desktop:
             return self.execute_cmd(["hyprctl", "dispatch", "workspace", str(workspace_num)])
-        
-        if "kde" in self.desktop or shutil.which("qdbus"):
+
+        if "kde" in self.desktop and shutil.which("qdbus"):
             return self.execute_cmd(["qdbus", "org.kde.KWin", "/KWin", "org.kde.KWin.setCurrentDesktop", str(workspace_num)])
-            
+
         if "gnome" in self.desktop:
             gdbus_cmd = [
-                "gdbus", "call", "--session", 
-                "--dest", "org.gnome.Shell", 
-                "--object-path", "/org/gnome/Shell", 
-                "--method", "org.gnome.Shell.Eval", 
+                "gdbus", "call", "--session",
+                "--dest", "org.gnome.Shell",
+                "--object-path", "/org/gnome/Shell",
+                "--method", "org.gnome.Shell.Eval",
                 f"global.workspace_manager.get_workspace_by_index({workspace_num - 1}).activate(global.get_current_time());"
             ]
             if self.execute_cmd(gdbus_cmd):
                 return True
 
+        if shutil.which("hyprctl"):
+            return self.execute_cmd(["hyprctl", "dispatch", "workspace", str(workspace_num)])
+        if shutil.which("qdbus"):
+            return self.execute_cmd(["qdbus", "org.kde.KWin", "/KWin", "org.kde.KWin.setCurrentDesktop", str(workspace_num)])
         if shutil.which("wmctrl"):
             return self.execute_cmd(["wmctrl", "-s", str(workspace_num - 1)])
 
@@ -52,12 +59,12 @@ class SystemController:
 
     def close_active_window(self) -> bool:
         """Closes the currently active window."""
-        if "hyprland" in self.desktop or shutil.which("hyprctl"):
+        if "hyprland" in self.desktop or (not self.desktop and shutil.which("hyprctl")):
             return self.execute_cmd(["hyprctl", "dispatch", "killactive"])
-            
+
         if shutil.which("xdotool") and self.session_type == "x11":
             return self.execute_cmd(["xdotool", "windowkill", "active"])
-            
+
         if shutil.which("wmctrl"):
             return self.execute_cmd(["wmctrl", "-c", ":ACTIVE:"])
 
@@ -65,12 +72,12 @@ class SystemController:
 
     def toggle_fullscreen(self) -> bool:
         """Toggles fullscreen on active window."""
-        if "hyprland" in self.desktop or shutil.which("hyprctl"):
+        if "hyprland" in self.desktop or (not self.desktop and shutil.which("hyprctl")):
             return self.execute_cmd(["hyprctl", "dispatch", "fullscreen"])
-            
+
         if shutil.which("xdotool") and self.session_type == "x11":
             return self.execute_cmd(["xdotool", "key", "F11"])
-            
+
         if shutil.which("wmctrl"):
             return self.execute_cmd(["wmctrl", "-r", ":ACTIVE:", "-b", "toggle,fullscreen"])
 
@@ -78,31 +85,44 @@ class SystemController:
 
     def set_volume(self, change: str) -> bool:
         """
-        Adjusts system volume.
-        change can be "5%+" or "5%-", "up", "down", "mute".
+        Adjusts or sets system volume.
+        change can be relative ("5%+", "5%-", "+10%", "-10%", "up", "down"),
+        absolute ("65%", "0.65"), or "mute"/"toggle_mute".
         """
-        if change in ["mute", "toggle_mute"]:
+        raw = str(change).strip().lower()
+        if raw in ["mute", "toggle_mute"]:
             return self.toggle_mute()
 
-        direction = "+" if "+" in change or change == "up" else "-"
-        amount = "5%"
-        if "%" in change:
-            amount = change.strip()
+        is_relative = ("+" in raw) or ("-" in raw) or raw in ("up", "down")
+        direction = "+" if ("+" in raw or raw == "up") else "-"
+
+        num_match = re.search(r"(\d+(?:\.\d+)?)", raw)
+        if num_match:
+            val_num = float(num_match.group(1))
+            if not is_relative and "%" not in raw and val_num <= 1.5:
+                pct = max(0, min(150, int(round(val_num * 100))))
+            else:
+                pct = max(0, min(150, int(round(val_num))))
+        else:
+            pct = 5
 
         # 1. WirePlumber wpctl (standard on modern Arch/Hyprland)
         if shutil.which("wpctl"):
-            val = "0.05"
-            if "10" in amount: val = "0.10"
-            return self.execute_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{val}{direction}"])
-            
+            if is_relative:
+                arg = f"{pct / 100.0:.2f}{direction}"
+            else:
+                arg = f"{pct / 100.0:.2f}"
+            return self.execute_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", arg])
+
         # 2. PulseAudio pactl
         if shutil.which("pactl"):
-            val_pct = "5%" if "5" in amount else "10%"
-            return self.execute_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{direction}{val_pct}"])
-            
+            arg = f"{direction}{pct}%" if is_relative else f"{pct}%"
+            return self.execute_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", arg])
+
         # 3. ALSA amixer fallback
         if shutil.which("amixer"):
-            return self.execute_cmd(["amixer", "set", "Master", f"{amount}{direction}"])
+            arg = f"{pct}%{direction}" if is_relative else f"{pct}%"
+            return self.execute_cmd(["amixer", "set", "Master", arg])
 
         return False
 
@@ -118,20 +138,25 @@ class SystemController:
 
     def adjust_brightness(self, change: str) -> bool:
         """
-        Adjusts display brightness.
-        change can be "+10%", "-10%", "up", "down".
+        Adjusts or sets display brightness.
+        change can be relative ("+10%", "-10%", "10%+", "10%-", "up", "down")
+        or absolute ("50%").
         """
-        direction = "+" if "+" in change or change == "up" else "-"
-        pct = "10%"
-        if "%" in change:
-            pct = change.replace("+", "").replace("-", "").strip()
+        raw = str(change).strip().lower()
+        is_relative = ("+" in raw) or ("-" in raw) or raw in ("up", "down")
+        direction = "+" if ("+" in raw or raw == "up") else "-"
+
+        num_match = re.search(r"(\d+)", raw)
+        pct_num = max(1, min(100, int(num_match.group(1)))) if num_match else 10
 
         if shutil.which("brightnessctl"):
-            return self.execute_cmd(["brightnessctl", "set", f"{pct}{direction}"])
+            arg = f"{pct_num}%{direction}" if is_relative else f"{pct_num}%"
+            return self.execute_cmd(["brightnessctl", "set", arg])
         if shutil.which("light"):
-            flag = "-A" if direction == "+" else "-U"
-            val = pct.replace("%", "")
-            return self.execute_cmd(["light", flag, val])
+            if is_relative:
+                flag = "-A" if direction == "+" else "-U"
+                return self.execute_cmd(["light", flag, str(pct_num)])
+            return self.execute_cmd(["light", "-S", str(pct_num)])
         return False
 
     def power_action(self, action: str) -> bool:
@@ -144,12 +169,18 @@ class SystemController:
         elif action in ["suspend", "sleep"]:
             return self.execute_cmd(["systemctl", "suspend"])
         elif action in ["lock", "lockscreen"]:
-            if shutil.which("hyprlock"):
-                return self.execute_cmd(["hyprlock"])
-            elif shutil.which("swaylock"):
-                return self.execute_cmd(["swaylock"])
-            else:
-                return self.execute_cmd(["loginctl", "lock-session"])
+            try:
+                if shutil.which("hyprlock"):
+                    subprocess.Popen(["hyprlock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    return True
+                elif shutil.which("swaylock"):
+                    subprocess.Popen(["swaylock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    return True
+                else:
+                    return self.execute_cmd(["loginctl", "lock-session"])
+            except Exception as e:
+                print(f"[SystemController] Lock failed: {e}")
+                return False
         return False
 
     def take_screenshot(self) -> bool:

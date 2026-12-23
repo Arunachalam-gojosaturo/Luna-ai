@@ -545,6 +545,18 @@ export default function App() {
     }
   };
 
+  const handleOpenInEditor = async (targetPath: string) => {
+    try {
+      await fetch("http://localhost:3000/api/system/open-in-editor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: targetPath })
+      });
+    } catch (e) {
+      console.error("Error opening editor:", e);
+    }
+  };
+
   // GitHub Repos
   const [repos, setRepos] = useState<GitHubRepo[]>([
     {
@@ -612,14 +624,20 @@ export default function App() {
   }, [chatMessages, isThinking, activeView]);
 
   // Persist State to Local Storage
+  const handleCommandRef = useRef<(cmd: string) => void>(() => {});
+  const startListeningRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     // Fetch History from Backend instead of localStorage
     fetch("http://localhost:3000/api/history?session_id=default")
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then(data => {
+        if (!Array.isArray(data)) return;
         setChatHistory(data);
-        
-        // Map history to chatMessages for UI if needed
+
         const mapped = data.map((msg: any) => ({
           sender: msg.role === "user" ? "user" : "luna",
           text: msg.content,
@@ -631,61 +649,80 @@ export default function App() {
       })
       .catch(err => console.error("History fetch error:", err));
 
-    // Connect WebSocket
-    const ws = new WebSocket("ws://localhost:3000/api/ws/events");
-    
-    ws.onerror = (error) => {
-      console.error("WebSocket error:", error);
-      setCoreState('Error');
-      pushTerminalLog('[WS ERROR] WebSocket connection failed', 'error');
+    // Connect WebSocket with automatic backoff reconnect & clean teardown
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const connectWs = () => {
+      if (disposed) return;
+      ws = new WebSocket("ws://localhost:3000/api/ws/events");
+
+      ws.onopen = () => {
+        attempt = 0;
+        setCoreState(prev => (prev === 'Offline' || prev === 'Error') ? 'Idle' : prev);
+      };
+
+      ws.onerror = (error) => {
+        if (disposed) return;
+        console.error("WebSocket error:", error);
+        pushTerminalLog('[WS ERROR] WebSocket connection failed', 'error');
+      };
+
+      ws.onclose = () => {
+        if (disposed) return;
+        setCoreState('Offline');
+        pushTerminalLog('[WS] Connection closed — reconnecting...', 'info');
+        const delay = Math.min(10000, 1000 * Math.pow(2, attempt++));
+        reconnectTimer = setTimeout(connectWs, delay);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === "confirmation_required") {
+            const { task_id, prompt } = data.payload;
+            const confirmed = window.confirm(prompt);
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "provide_confirmation", payload: { task_id, confirmed } }));
+            }
+          } else if (data.type === "WAKE_WORD_DETECTED") {
+            setCoreState("Listening");
+            setTranscript("Listening (Native Background Mode)...");
+            window.dispatchEvent(new CustomEvent('trigger-luna-listen'));
+          } else if (data.type === "VOICE_COMMAND") {
+            const text = data.payload.text;
+            setTranscript(text);
+            handleCommandRef.current(text);
+          } else if (data.type === "task_update") {
+            const task = data.payload;
+
+            setDiagnosticLogs(prev => {
+              const newLogs = [...prev, `[Task: ${task.name}] ${task.progress}`];
+              if (newLogs.length > 50) newLogs.shift();
+              return newLogs;
+            });
+
+            if (task.status === "completed") {
+              setSpeechText(`Task completed: ${task.name}`);
+              setNotifications(prev => [...prev, `Task completed: ${task.name}`]);
+            } else if (task.status === "failed") {
+              setNotifications(prev => [...prev, `Task failed: ${task.name}`]);
+            }
+          }
+        } catch (err) {
+          console.error("WS parsing error:", err);
+        }
+      };
     };
 
-    ws.onclose = () => {
-      console.log("WebSocket closed");
-      setCoreState('Offline');
-      pushTerminalLog('[WS] Connection closed', 'info');
-    };
-    
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.type === "confirmation_required") {
-          const { task_id, prompt } = data.payload;
-          const confirmed = window.confirm(prompt);
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "provide_confirmation", payload: { task_id, confirmed } }));
-          }
-        } else if (data.type === "WAKE_WORD_DETECTED") {
-          setCoreState("Listening");
-          setTranscript("Listening (Native Background Mode)...");
-          window.dispatchEvent(new CustomEvent('trigger-luna-listen'));
-        } else if (data.type === "VOICE_COMMAND") {
-          const text = data.payload.text;
-          setTranscript(text);
-          handleCommand(text);
-        } else if (data.type === "task_update") {
-          const task = data.payload;
-          
-          setDiagnosticLogs(prev => {
-            const newLogs = [...prev, `[Task: ${task.name}] ${task.progress}`];
-            if (newLogs.length > 50) newLogs.shift();
-            return newLogs;
-          });
-          
-          if (task.status === "completed") {
-            setSpeechText(`Task completed: ${task.name}`);
-            setNotifications(prev => [...prev, `Task completed: ${task.name}`]);
-          } else if (task.status === "failed") {
-            setNotifications(prev => [...prev, `Task failed: ${task.name}`]);
-          }
-        }
-      } catch (err) {
-        console.error("WS parsing error:", err);
-      }
-    };
-    
+    connectWs();
+
     return () => {
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
     };
@@ -719,8 +756,12 @@ export default function App() {
   }, [settingsConfig]);
 
   useEffect(() => {
-    localStorage.setItem("ttsSettings", JSON.stringify(ttsSettings));
-    localStorage.setItem("elevenLabsKey", ttsSettings.elevenLabsApiKey);
+    try {
+      localStorage.setItem("ttsSettings", JSON.stringify(ttsSettings));
+      localStorage.setItem("elevenLabsKey", ttsSettings.elevenLabsApiKey);
+    } catch (err) {
+      console.warn("Failed to save TTS settings:", err);
+    }
   }, [ttsSettings]);
 
   // Check backend server status
@@ -846,17 +887,26 @@ export default function App() {
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
-        audio.onended = () => {
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
           setCoreState("Idle");
           URL.revokeObjectURL(url);
-          // Resume native microphone
           fetch('http://localhost:3000/api/tts/status', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ speaking: false })
           }).catch(() => {});
         };
-        await audio.play();
+        audio.onended = cleanup;
+        audio.onerror = cleanup;
+        try {
+          await audio.play();
+        } catch (playErr) {
+          cleanup();
+          throw playErr;
+        }
       } else {
         throw new Error("TTS fetch failed");
       }
@@ -1111,7 +1161,8 @@ export default function App() {
       case "TRIGGER_BUILD":
         // Set repository staging to building, then success
         const failingRepo = repos.find(r => r.buildStatus === 'failed');
-        const targetRepoName = failingRepo ? failingRepo.name : repos[0].name;
+        const targetRepoName = failingRepo?.name ?? repos[0]?.name;
+        if (!targetRepoName) break;
         
         setRepos(prev => prev.map(r => {
           if (r.name === targetRepoName) {
@@ -1334,7 +1385,7 @@ export default function App() {
           await new Promise(r => setTimeout(r, 100)); // small debounce to prevent infinite spin if backend crashes instantly
         }
         setIsListening(false);
-        if (coreState === "Listening") setCoreState("Idle");
+        setCoreState(prev => prev === "Listening" ? "Idle" : prev);
       };
 
       runContinuousSTT();
@@ -1511,10 +1562,13 @@ export default function App() {
     pushTerminalLog(`[TERMINATED] Cleanly exited process "${task}" on device node ${deviceId}`, 'warning');
   };
 
+  handleCommandRef.current = handleCommand;
+  startListeningRef.current = startListening;
+
   useEffect(() => {
     const handleTriggerListen = () => {
       if (!isListening) {
-        startListening();
+        startListeningRef.current();
       }
     };
     window.addEventListener('trigger-luna-listen', handleTriggerListen);
@@ -1595,7 +1649,11 @@ export default function App() {
             <input 
               type="text" 
               placeholder="Search anything..." 
-              className="bg-transparent border-none outline-none text-xs w-full text-slate-100 placeholder:text-slate-500"
+              className={`bg-transparent border-none outline-none text-xs w-full ${
+                themeMode === 'light-glass'
+                  ? "text-slate-800 placeholder:text-slate-400"
+                  : "text-slate-100 placeholder:text-slate-500"
+              }`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   handleCommand((e.target as HTMLInputElement).value);
@@ -1770,10 +1828,10 @@ export default function App() {
                     <div>
                       <div className="flex justify-between items-center text-[11px] font-mono mb-1 text-slate-400">
                         <span>RAM LOAD</span>
-                        <span className="text-purple-400 font-semibold">{metrics.neuralLoad}%</span>
+                        <span className="text-purple-400 font-semibold">{metrics.ramUsage}%</span>
                       </div>
                       <div className={`h-1.5 w-full rounded-full overflow-hidden ${isLight ? "bg-slate-200" : "bg-slate-900"}`}>
-                        <div className="h-full bg-gradient-to-r from-purple-500 to-indigo-500 rounded-full transition-all duration-500" style={{ width: `${metrics.neuralLoad}%` }} />
+                        <div className="h-full bg-gradient-to-r from-purple-500 to-indigo-500 rounded-full transition-all duration-500" style={{ width: `${metrics.ramUsage}%` }} />
                       </div>
                     </div>
 
@@ -2373,7 +2431,7 @@ export default function App() {
                       OPEN FILE MANAGER
                     </button>
                     <button
-                      onClick={() => executeSystemCommand(`code "${currentFolderPath}"`, false)}
+                      onClick={() => handleOpenInEditor(currentFolderPath!)}
                       className="px-3 py-1.5 bg-cyan-600/10 hover:bg-cyan-600/25 border border-cyan-500/20 text-cyan-400 rounded-lg text-xs font-bold font-mono tracking-wide flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
                     >
                       <Code className="w-3.5 h-3.5" />
@@ -2507,7 +2565,7 @@ export default function App() {
                                     <button 
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        executeSystemCommand(`xdg-open "${item.path}" || open "${item.path}"`, false);
+                                        handleOpenExternalMedia(item.path);
                                       }}
                                       className="text-slate-400 hover:text-cyan-400 font-bold font-mono text-[10px] flex items-center gap-0.5 ml-auto cursor-pointer"
                                     >
@@ -2580,7 +2638,7 @@ export default function App() {
                           <button 
                             onClick={(e) => {
                               e.stopPropagation();
-                              executeSystemCommand(`code "${project.path}"`, false);
+                              handleOpenInEditor(project.path);
                             }}
                             className="text-cyan-500 hover:text-cyan-400 font-bold flex items-center gap-1.5 cursor-pointer"
                           >

@@ -16,8 +16,8 @@ import subprocess
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-STATE_FILE = Path("/tmp/luna_project_session.json")
-DEFAULT_PROJECT_DIR = "/home/arunachalam/django"
+STATE_FILE = Path(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/luna-ai")) / "luna_project_session.json"
+DEFAULT_PROJECT_DIR = os.environ.get("LUNA_PROJECT_DIR") or os.path.expanduser("~/django")
 
 def get_wayland_env() -> Dict[str, str]:
     env = os.environ.copy()
@@ -45,20 +45,20 @@ def launch_bg_cmd(cmd: List[str]) -> subprocess.Popen:
         env=get_wayland_env()
     )
 
-def hypr_dispatch(action_lua: str) -> bool:
-    """Dispatches a command to Hyprland via Lua syntax or raw dispatch."""
-    res = run_cmd(["hyprctl", "dispatch", action_lua])
+def hypr_dispatch(action: str) -> bool:
+    """Dispatches a command to Hyprland using standard hyprctl dispatch syntax."""
+    res = run_cmd(["hyprctl", "dispatch", action])
     if res.returncode == 0 and "ok" in res.stdout.lower():
         return True
-    
-    if not action_lua.startswith("hl."):
-        res2 = run_cmd(["hyprctl", "dispatch", action_lua])
-        return res2.returncode == 0
+    parts = action.split(None, 1)
+    if len(parts) == 2:
+        res2 = run_cmd(["hyprctl", "dispatch", parts[0], parts[1]])
+        return res2.returncode == 0 and "ok" in res2.stdout.lower()
     return False
 
 def switch_workspace(ws_num: int) -> bool:
     """Switch active workspace in Hyprland (1-9)."""
-    success = hypr_dispatch(f'hl.dsp.focus({{ workspace = "{ws_num}" }})')
+    success = hypr_dispatch(f"workspace {int(ws_num)}")
     if not success:
         run_cmd(["wtype", "-M", "logo", str(ws_num), "-m", "logo"])
     time.sleep(0.4)
@@ -150,12 +150,9 @@ def open_browser_url(url: str, ws_target: int = 3) -> None:
     )
 
     if firefox_on_ws:
-        hypr_dispatch(f'hl.dsp.exec_cmd("firefox \'{clean_url}\'")')
         launch_bg_cmd(["firefox", clean_url])
     else:
-        dispatched = hypr_dispatch(f'hl.dsp.exec_cmd("firefox --new-window \'{clean_url}\'")')
-        if not dispatched:
-            launch_bg_cmd(["firefox", "--new-window", clean_url])
+        launch_bg_cmd(["firefox", "--new-window", clean_url])
     time.sleep(1.0)
 
 def is_server_listening(url: str = "http://127.0.0.1:8000/", timeout: float = 1.0) -> bool:
@@ -646,7 +643,8 @@ def lock_macro() -> Dict[str, Any]:
         "speech": "🔒 *SECURITY PROTOCOL ENGAGED*\n\nWorkstation locked, Sir.",
         "voiceSpeech": "Security protocol engaged, Sir. Workstation locked.",
         "action": "APP_CONTROL",
-        "sysCommand": "hyprlock &",
+        "sysCommand": "",
+        "alreadyExecuted": True,
         "logs": ["[SECURITY] Screen locked via hyprlock"],
         "notifications": ["Screen locked"]
     }
@@ -690,7 +688,7 @@ def route_macro_command(raw_command: str) -> Optional[Dict[str, Any]]:
     cmd = raw_command.strip()
     cmd_lower = cmd.lower()
 
-    if cmd_lower.startswith("/run") or cmd_lower.startswith("run"):
+    if cmd_lower.startswith("/run") or cmd_lower == "run" or cmd_lower.startswith("run "):
         path_part = ""
         parts = cmd.split(None, 2)
         if len(parts) >= 3 and parts[1].lower() == "project":
@@ -699,12 +697,15 @@ def route_macro_command(raw_command: str) -> Optional[Dict[str, Any]]:
             path_part = parts[1]
         return run_project_macro(path_part)
 
-    if cmd_lower.startswith("/stop") or cmd_lower.startswith("stop"):
+    if cmd_lower.startswith("/stop") or cmd_lower == "stop" or cmd_lower.startswith("stop "):
         return stop_project_macro()
 
     if cmd_lower.startswith("/link") or cmd_lower.startswith("link ") or cmd_lower.startswith("open link"):
-        parts = cmd.split(None, 1)
-        url_target = parts[1] if len(parts) > 1 else ""
+        if cmd_lower.startswith("open link"):
+            url_target = cmd[len("open link"):].strip()
+        else:
+            parts = cmd.split(None, 1)
+            url_target = parts[1] if len(parts) > 1 else ""
         return open_link_macro(url_target)
 
     if cmd_lower in ["/laptop", "laptop", "/charge", "charge", "/battery", "battery", "/status"]:

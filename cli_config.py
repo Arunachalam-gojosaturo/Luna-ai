@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from typing import Dict, Any, Optional, List
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, fields, field
 from datetime import datetime
 import hashlib
 
@@ -62,37 +62,46 @@ class ConfigManager:
         """Initialize config manager"""
         self.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         self.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        
+
+        self.profiles: Dict[str, CLIProfile] = {}
         self.settings = self._load_settings()
         self.profiles = self._load_profiles()
         self.current_profile = self._get_default_profile()
-    
+
     def _load_settings(self) -> CLISettings:
         """Load settings from file"""
         if self.CONFIG_FILE.exists():
             try:
                 with open(self.CONFIG_FILE) as f:
                     data = json.load(f)
-                    return CLISettings(**data)
+                    allowed = {fld.name for fld in fields(CLISettings)}
+                    filtered = {k: v for k, v in data.items() if k in allowed}
+                    return CLISettings(**filtered)
             except Exception as e:
                 print(f"Error loading settings: {e}")
-        
+
         return CLISettings()
-    
+
     def _load_profiles(self) -> Dict[str, CLIProfile]:
         """Load profiles from file"""
         if self.PROFILES_FILE.exists():
             try:
                 with open(self.PROFILES_FILE) as f:
                     data = json.load(f)
-                    return {name: CLIProfile(**profile) for name, profile in data.items()}
+                    allowed = {fld.name for fld in fields(CLIProfile)}
+                    return {
+                        name: CLIProfile(**{k: v for k, v in profile.items() if k in allowed})
+                        for name, profile in data.items()
+                        if isinstance(profile, dict)
+                    }
             except Exception as e:
                 print(f"Error loading profiles: {e}")
-        
+
         # Create default profile
         default = CLIProfile(name="default")
+        self.profiles = {"default": default}
         self.save_profile(default)
-        return {"default": default}
+        return self.profiles
     
     def _get_default_profile(self) -> CLIProfile:
         """Get default profile"""
@@ -134,9 +143,11 @@ class ConfigManager:
         """Delete a profile"""
         if name == "default":
             return False  # Cannot delete default profile
-        
+
         if name in self.profiles:
             del self.profiles[name]
+            if self.current_profile.name == name:
+                self.current_profile = self._get_default_profile()
             self._save_profiles()
             return True
         return False

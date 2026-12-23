@@ -5,9 +5,11 @@ import websockets
 import sys
 import os
 
-API_URL = "http://localhost:3000/api/luna/command"
-WS_URL = "ws://localhost:3000/api/ws/events"
-HISTORY_URL = "http://localhost:3000/api/history?session_id=default"
+API_BASE = os.getenv("LUNA_API_URL", "http://localhost:3000").rstrip("/")
+WS_BASE = API_BASE.replace("https://", "wss://").replace("http://", "ws://")
+API_URL = f"{API_BASE}/api/luna/command"
+WS_URL = f"{WS_BASE}/api/ws/events"
+HISTORY_URL = f"{API_BASE}/api/history?session_id=default"
 
 async def listen_ws():
     try:
@@ -51,7 +53,7 @@ async def send_command(cmd: str):
         "openRouterKey": os.getenv("OPENROUTER_API_KEY", ""),
         "openaiKey": os.getenv("OPENAI_API_KEY", ""),
         "modelSelection": "",
-        "activeProvider": "gemini" if os.getenv("GEMINI_API_KEY") else "groq"
+        "activeProvider": "auto"
     }
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -82,17 +84,24 @@ async def main():
     print("\nType your command below. Type 'exit' to quit.\n")
     
     # Run WS listener in background
-    asyncio.create_task(listen_ws())
-    
-    while True:
-        try:
-            cmd = await asyncio.to_thread(input, "LUNA> ")
-            if cmd.strip().lower() in ["exit", "quit"]:
+    ws_task = asyncio.create_task(listen_ws())
+
+    try:
+        while True:
+            try:
+                cmd = await asyncio.to_thread(input, "LUNA> ")
+                if cmd.strip().lower() in ["exit", "quit"]:
+                    break
+                if cmd.strip():
+                    await send_command(cmd)
+            except (KeyboardInterrupt, EOFError):
                 break
-            if cmd.strip():
-                await send_command(cmd)
-        except (KeyboardInterrupt, EOFError):
-            break
+    finally:
+        ws_task.cancel()
+        try:
+            await ws_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
 if __name__ == "__main__":
     try:

@@ -4,7 +4,17 @@ import httpx
 import asyncio
 import time
 import re
+from collections import deque
 from typing import Dict, Any, List, AsyncGenerator
+
+
+def _get_field(req: Any, name: str, default: Any = None) -> Any:
+    """Safely retrieve a field from either a Pydantic/object request or a dict."""
+    if req is None:
+        return default
+    if isinstance(req, dict):
+        return req.get(name, default)
+    return getattr(req, name, default)
 
 class ProviderManager:
     """
@@ -37,13 +47,13 @@ class ProviderManager:
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=100)
         )
         self.stats = {
-            "groq": {"latency": [], "failures": 0},
-            "gemini": {"latency": [], "failures": 0},
-            "openrouter": {"latency": [], "failures": 0},
-            "github": {"latency": [], "failures": 0},
-            "nvidia": {"latency": [], "failures": 0},
-            "cerebras": {"latency": [], "failures": 0},
-            "openai": {"latency": [], "failures": 0}
+            "groq": {"latency": deque(maxlen=100), "failures": 0},
+            "gemini": {"latency": deque(maxlen=100), "failures": 0},
+            "openrouter": {"latency": deque(maxlen=100), "failures": 0},
+            "github": {"latency": deque(maxlen=100), "failures": 0},
+            "nvidia": {"latency": deque(maxlen=100), "failures": 0},
+            "cerebras": {"latency": deque(maxlen=100), "failures": 0},
+            "openai": {"latency": deque(maxlen=100), "failures": 0}
         }
 
     async def close(self):
@@ -103,7 +113,7 @@ class ProviderManager:
         return None
 
     async def _try_groq(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "groqKey", None) or os.getenv("GROQ_API_KEY")
+        key = _get_field(req, "groqKey") or os.getenv("GROQ_API_KEY")
         if not key:
             return {}
 
@@ -115,7 +125,7 @@ class ProviderManager:
             "deepseek-r1-distill-llama-70b"
         ]
 
-        user_model = getattr(req, "modelSelection", None) or ""
+        user_model = _get_field(req, "modelSelection") or ""
         candidate_models = []
         if user_model and user_model in valid_groq_models:
             candidate_models.append(user_model)
@@ -128,14 +138,17 @@ class ProviderManager:
         candidate_models = [m for m in candidate_models if not (m in seen or seen.add(m))]
 
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        
-        # Ensure system prompt asks for JSON
-        groq_messages = list(messages)
-        if not any(m.get("role") == "system" for m in groq_messages):
-            groq_messages.insert(0, {
-                "role": "system",
-                "content": "You are LUNA AI OS. Respond strictly in valid JSON adhering to schema: {speech: string, state: string, action: string, sysCommand: string, alreadyExecuted: boolean, logs: string[]}."
-            })
+
+        # Groq requires the word "json" in messages when response_format=json_object is used
+        groq_messages = [dict(m) for m in messages]
+        has_json_instruction = any("json" in str(m.get("content", "")).lower() for m in groq_messages)
+        if not has_json_instruction:
+            json_hint = "Respond strictly in valid JSON adhering to schema: {speech: string, state: string, action: string, sysCommand: string, alreadyExecuted: boolean, logs: string[]}."
+            system_idx = next((i for i, m in enumerate(groq_messages) if m.get("role") == "system"), None)
+            if system_idx is not None:
+                groq_messages[system_idx]["content"] = f"{groq_messages[system_idx].get('content', '')}\n{json_hint}"
+            else:
+                groq_messages.insert(0, {"role": "system", "content": f"You are LUNA AI OS. {json_hint}"})
 
         for model in candidate_models:
             data = {
@@ -159,21 +172,22 @@ class ProviderManager:
         return {}
 
     async def _try_gemini(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "geminiKey", None) or os.getenv("GEMINI_API_KEY")
+        key = _get_field(req, "geminiKey") or os.getenv("GEMINI_API_KEY")
         if not key:
             return {}
 
-        system_prompt = None
+        system_parts: List[str] = []
         gemini_contents = []
         from google.genai import types
 
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
-            if role == "system" and not system_prompt:
-                system_prompt = content
+            if role == "system":
+                if content:
+                    system_parts.append(content)
             else:
-                gemini_role = "user" if role in ["user", "system"] else "model"
+                gemini_role = "user" if role == "user" else "model"
                 gemini_contents.append(
                     types.Content(
                         role=gemini_role,
@@ -181,10 +195,11 @@ class ProviderManager:
                     )
                 )
 
+        system_prompt = "\n\n".join(system_parts) if system_parts else None
         if not gemini_contents and system_prompt:
             gemini_contents.append(types.Content(role="user", parts=[types.Part.from_text(text="Hello")]))
 
-        user_override = getattr(req, "modelSelection", None) or ""
+        user_override = _get_field(req, "modelSelection") or ""
         candidate_models = []
         uo_lower = user_override.lower()
         if "3.8" in uo_lower:
@@ -246,10 +261,18 @@ class ProviderManager:
 
         return {}
 
+    def _model_for_provider(self, req: Any, provider: str, default_model: str) -> str:
+        active = (_get_field(req, "activeProvider") or "auto").lower()
+        selected = _get_field(req, "modelSelection") or ""
+        if selected and active == provider:
+            return selected
+        return default_model
+
     async def _try_openrouter(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "openRouterKey", None) or os.getenv("OPENROUTER_API_KEY")
+        key = _get_field(req, "openRouterKey") or os.getenv("OPENROUTER_API_KEY")
         if not key:
             return {}
+        model = self._model_for_provider(req, "openrouter", self.default_openrouter_model)
         headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
@@ -257,34 +280,43 @@ class ProviderManager:
             "X-Title": "Luna-AI"
         }
         data = {
-            "model": getattr(req, "modelSelection", None) or self.default_openrouter_model,
+            "model": model,
             "messages": messages,
             "temperature": 0.3
         }
         res = await self._post_json("https://openrouter.ai/api/v1/chat/completions", headers, data, "openrouter")
         if res and "choices" in res:
             content = res["choices"][0]["message"]["content"].strip()
-            return self._extract_json_from_content(content) or {}
+            parsed = self._extract_json_from_content(content)
+            if isinstance(parsed, dict):
+                parsed["providerUsed"] = "openrouter"
+                parsed["modelUsed"] = model
+                return parsed
         return {}
 
     async def _try_github(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "githubToken", None) or os.getenv("GITHUB_TOKEN")
+        key = _get_field(req, "githubToken") or os.getenv("GITHUB_TOKEN")
         if not key:
             return {}
+        model = self._model_for_provider(req, "github", self.default_github_model)
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         data = {
-            "model": getattr(req, "modelSelection", None) or self.default_github_model,
+            "model": model,
             "messages": messages,
             "temperature": 0.3
         }
         res = await self._post_json("https://models.inference.ai.azure.com/chat/completions", headers, data, "github")
         if res and "choices" in res:
             content = res["choices"][0]["message"]["content"].strip()
-            return self._extract_json_from_content(content) or {}
+            parsed = self._extract_json_from_content(content)
+            if isinstance(parsed, dict):
+                parsed["providerUsed"] = "github"
+                parsed["modelUsed"] = model
+                return parsed
         return {}
 
     async def _try_nvidia(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "nvidiaKey", None) or os.getenv("NVIDIA_NIM_API_KEY")
+        key = _get_field(req, "nvidiaKey") or os.getenv("NVIDIA_NIM_API_KEY")
         if not key:
             return {}
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -296,11 +328,15 @@ class ProviderManager:
         res = await self._post_json("https://integrate.api.nvidia.com/v1/chat/completions", headers, data, "nvidia")
         if res and "choices" in res:
             content = res["choices"][0]["message"]["content"].strip()
-            return self._extract_json_from_content(content) or {}
+            parsed = self._extract_json_from_content(content)
+            if isinstance(parsed, dict):
+                parsed["providerUsed"] = "nvidia"
+                parsed["modelUsed"] = self.default_nvidia_model
+                return parsed
         return {}
 
     async def _try_cerebras(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "cerebrasKey", None) or os.getenv("CEREBRAS_API_KEY")
+        key = _get_field(req, "cerebrasKey") or os.getenv("CEREBRAS_API_KEY")
         if not key:
             return {}
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -312,27 +348,45 @@ class ProviderManager:
         res = await self._post_json("https://api.cerebras.ai/v1/chat/completions", headers, data, "cerebras")
         if res and "choices" in res:
             content = res["choices"][0]["message"]["content"].strip()
-            return self._extract_json_from_content(content) or {}
+            parsed = self._extract_json_from_content(content)
+            if isinstance(parsed, dict):
+                parsed["providerUsed"] = "cerebras"
+                parsed["modelUsed"] = self.default_cerebras_model
+                return parsed
         return {}
 
     async def _try_openai(self, messages: List[Dict], req) -> Dict:
-        key = getattr(req, "openaiKey", None) or os.getenv("OPENAI_API_KEY")
+        key = _get_field(req, "openaiKey") or os.getenv("OPENAI_API_KEY")
         if not key:
             return {}
+        model = self._model_for_provider(req, "openai", self.default_openai_model)
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        openai_messages = [dict(m) for m in messages]
+        if not any("json" in str(m.get("content", "")).lower() for m in openai_messages):
+            openai_messages.insert(0, {
+                "role": "system",
+                "content": "Respond strictly in valid JSON adhering to schema: {speech: string, state: string, action: string, sysCommand: string, alreadyExecuted: boolean, logs: string[]}."
+            })
         data = {
-            "model": getattr(req, "modelSelection", None) or self.default_openai_model,
-            "messages": messages,
+            "model": model,
+            "messages": openai_messages,
             "response_format": {"type": "json_object"},
             "temperature": 0.3
         }
         res = await self._post_json("https://api.openai.com/v1/chat/completions", headers, data, "openai")
         if res and "choices" in res:
             content = res["choices"][0]["message"]["content"].strip()
+            parsed = self._extract_json_from_content(content)
+            if isinstance(parsed, dict):
+                parsed["providerUsed"] = "openai"
+                parsed["modelUsed"] = model
+                return parsed
+        return {}
+
     async def _try_ollama(self, messages: List[Dict], req) -> Dict:
         """Query local Ollama instance (Offline LLM support)."""
-        base_url = getattr(req, "localLlmUrl", None) or os.getenv("OLLAMA_URL", "http://localhost:11434")
-        model = getattr(req, "localLlmModel", None) or os.getenv("OLLAMA_MODEL", "luna-2.5b:latest")
+        base_url = _get_field(req, "localLlmUrl") or os.getenv("OLLAMA_URL", "http://localhost:11434")
+        model = _get_field(req, "localLlmModel") or os.getenv("OLLAMA_MODEL", "luna-2.5b:latest")
         
         system_prompt = ""
         user_content = ""
@@ -385,8 +439,8 @@ class ProviderManager:
 
     async def get_json(self, messages: List[Dict], req) -> Dict:
         """Fetch JSON with intelligent auto-switching and seamless provider failover."""
-        primary = getattr(req, "activeProvider", "auto") or "auto"
-        if getattr(req, "isLocalLlm", False):
+        primary = _get_field(req, "activeProvider", "auto") or "auto"
+        if _get_field(req, "isLocalLlm", False):
             primary = "local"
 
         provider_funcs = {
@@ -401,59 +455,63 @@ class ProviderManager:
             "ollama": self._try_ollama
         }
 
-        # Check which providers have API keys available
+        # Check which cloud providers have API keys available
         def has_key(p: str) -> bool:
-            if p in ["local", "ollama"]:
-                return True
-            elif p == "gemini":
-                return bool(getattr(req, "geminiKey", None) or os.getenv("GEMINI_API_KEY"))
+            if p == "gemini":
+                return bool(_get_field(req, "geminiKey") or os.getenv("GEMINI_API_KEY"))
             elif p == "groq":
-                return bool(getattr(req, "groqKey", None) or os.getenv("GROQ_API_KEY"))
+                return bool(_get_field(req, "groqKey") or os.getenv("GROQ_API_KEY"))
             elif p == "openai":
-                return bool(getattr(req, "openaiKey", None) or os.getenv("OPENAI_API_KEY"))
+                return bool(_get_field(req, "openaiKey") or os.getenv("OPENAI_API_KEY"))
             elif p == "openrouter":
-                return bool(getattr(req, "openRouterKey", None) or os.getenv("OPENROUTER_API_KEY"))
+                return bool(_get_field(req, "openRouterKey") or os.getenv("OPENROUTER_API_KEY"))
             elif p == "github":
-                return bool(getattr(req, "githubToken", None) or os.getenv("GITHUB_TOKEN"))
+                return bool(_get_field(req, "githubToken") or os.getenv("GITHUB_TOKEN"))
             elif p == "nvidia":
-                return bool(getattr(req, "nvidiaKey", None) or os.getenv("NVIDIA_NIM_API_KEY"))
+                return bool(_get_field(req, "nvidiaKey") or os.getenv("NVIDIA_NIM_API_KEY"))
             elif p == "cerebras":
-                return bool(getattr(req, "cerebrasKey", None) or os.getenv("CEREBRAS_API_KEY"))
+                return bool(_get_field(req, "cerebrasKey") or os.getenv("CEREBRAS_API_KEY"))
             return False
 
-        keyed_providers = [p for p in provider_funcs if has_key(p)]
+        cloud_providers = [p for p in provider_funcs if p not in ("local", "ollama") and has_key(p)]
 
-        # Determine execution order based on mode
-        if primary == "auto":
-            # Auto-switch mode: Prioritize Gemini then Groq, or Groq then Gemini if only Groq key present
+        # Determine execution order based on mode (Ollama is invoked at most once)
+        if primary in ("local", "ollama"):
+            order = ["local"] + cloud_providers
+        elif primary == "auto":
             order = []
             if has_key("gemini"):
                 order.append("gemini")
             if has_key("groq"):
                 order.append("groq")
-            # Append other keyed providers
-            for p in keyed_providers:
+            for p in cloud_providers:
                 if p not in order:
                     order.append(p)
         elif primary in provider_funcs:
-            # Manual mode: Prioritize user-chosen provider, then auto-switch fallback
-            order = [primary] + [p for p in keyed_providers if p != primary]
+            order = [primary] + [p for p in cloud_providers if p != primary]
         else:
-            order = keyed_providers or ["gemini", "groq"]
+            order = cloud_providers or ["gemini", "groq"]
 
         # Track attempts and auto-switch transitions
         attempted = []
+        ollama_attempted = False
         for p in order:
             func = provider_funcs.get(p)
             if not func:
                 continue
+            if p in ("local", "ollama"):
+                if ollama_attempted:
+                    continue
+                ollama_attempted = True
             attempted.append(p)
             try:
                 res = await func(messages, req)
-                if res and isinstance(res, dict) and "speech" in res and res["speech"].strip():
+                if res and isinstance(res, dict) and isinstance(res.get("speech"), str) and res["speech"].strip():
                     res["provider"] = p
                     if len(attempted) > 1:
                         logs = res.get("logs", [])
+                        if not isinstance(logs, list):
+                            logs = []
                         logs.append(f"[AUTO-SWITCH] Seamlessly switched from {attempted[0]} to {p}")
                         res["logs"] = logs
                     return res
@@ -461,17 +519,20 @@ class ProviderManager:
                 print(f"[{p}] Provider execution exception: {e}")
 
         # AUTO-SWITCH TO LOCAL OLLAMA IF ALL CLOUD PROVIDERS FAILED (Offline resilience)
-        try:
-            print("[AUTO-SWITCH] Cloud providers unavailable. Engaging local Ollama...")
-            ollama_res = await self._try_ollama(messages, req)
-            if ollama_res and isinstance(ollama_res, dict) and "speech" in ollama_res and ollama_res["speech"].strip():
-                ollama_res["provider"] = "local"
-                logs = ollama_res.get("logs", [])
-                logs.append("[AUTO-SWITCH] Offline Local LLM Active (Ollama luna-2.5b)")
-                ollama_res["logs"] = logs
-                return ollama_res
-        except Exception as o_err:
-            print(f"[AUTO-SWITCH] Local Ollama fallback error: {o_err}")
+        if not ollama_attempted:
+            try:
+                print("[AUTO-SWITCH] Cloud providers unavailable. Engaging local Ollama...")
+                ollama_res = await self._try_ollama(messages, req)
+                if ollama_res and isinstance(ollama_res, dict) and isinstance(ollama_res.get("speech"), str) and ollama_res["speech"].strip():
+                    ollama_res["provider"] = "local"
+                    logs = ollama_res.get("logs", [])
+                    if not isinstance(logs, list):
+                        logs = []
+                    logs.append("[AUTO-SWITCH] Offline Local LLM Active (Ollama)")
+                    ollama_res["logs"] = logs
+                    return ollama_res
+            except Exception as o_err:
+                print(f"[AUTO-SWITCH] Local Ollama fallback error: {o_err}")
 
         # Conversational fallback if all API calls fail or keys missing
         last_user_msg = ""

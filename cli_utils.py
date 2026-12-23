@@ -30,13 +30,18 @@ class ProgressBar:
     
     def display(self) -> None:
         """Display the progress bar"""
-        percent = (self.current / self.total) * 100
-        filled = int(self.length * self.current // self.total)
+        if self.total <= 0:
+            percent = 100.0
+            filled = self.length
+        else:
+            clamped = max(0, min(self.current, self.total))
+            percent = (clamped / self.total) * 100
+            filled = int(self.length * clamped // self.total)
         bar = "█" * filled + "░" * (self.length - filled)
-        
+
         print(f"\r{self.prefix} |{bar}| {percent:.1f}%", end="", flush=True)
-        
-        if self.current == self.total:
+
+        if self.total <= 0 or self.current >= self.total:
             print()
 
 
@@ -140,7 +145,7 @@ class Menu:
         self.title = title
         self.items = items
     
-    def display(self) -> Optional[any]:
+    def display(self) -> Optional[Any]:
         """Display menu and return selected item"""
         print(f"\n{'─' * 50}")
         print(f"  {self.title}")

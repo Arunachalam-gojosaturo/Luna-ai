@@ -8,13 +8,14 @@ requests
 psutil
 SpeechRecognition
 pydub
+audioop-lts; python_version >= '3.13'
 python-multipart
 sqlalchemy
 asyncpg
 pgvector
 groq
 openai
-webrtcvad
+webrtcvad-wheels
 beautifulsoup4
 markdownify
 chromadb

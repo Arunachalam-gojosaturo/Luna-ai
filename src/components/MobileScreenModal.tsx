@@ -17,7 +17,7 @@ export default function MobileScreenModal({
 }: MobileScreenModalProps) {
   const [statusText, setStatusText] = useState<string>("Ready");
   const [isMirroring, setIsMirroring] = useState<boolean>(false);
-  const [mobilePin, setMobilePin] = useState<string>("769680");
+  const [mobilePin, setMobilePin] = useState<string>("");
   const [pinSavedSuccess, setPinSavedSuccess] = useState<boolean>(false);
 
   useEffect(() => {
@@ -48,7 +48,7 @@ export default function MobileScreenModal({
       const data = await response.json();
       if (data.status === "success") {
         setPinSavedSuccess(true);
-        setStatusText(`Mobile PIN updated to: ${mobilePin}`);
+        setStatusText("Mobile PIN updated");
         setTimeout(() => setPinSavedSuccess(false), 2500);
       }
     } catch (e: any) {
@@ -207,7 +207,7 @@ export default function MobileScreenModal({
             className="py-2 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 rounded-xl text-emerald-400 text-xs font-mono font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm"
             title={`Unlock mobile using PIN: ${mobilePin}`}
           >
-            <Unlock className="w-3.5 h-3.5" /> UNLOCK ({mobilePin})
+            <Unlock className="w-3.5 h-3.5" /> UNLOCK
           </button>
 
           <button
@@ -224,11 +224,12 @@ export default function MobileScreenModal({
           <Key className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
           <span className="text-[10px] font-mono text-slate-400 uppercase">PIN:</span>
           <input
-            type="text"
+            type="password"
             value={mobilePin}
             onChange={(e) => setMobilePin(e.target.value)}
-            placeholder="769680"
-            className="w-20 px-2 py-0.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded text-cyan-300 focus:outline-none focus:border-cyan-500"
+            placeholder="Enter PIN"
+            autoComplete="off"
+            className="w-24 px-2 py-0.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded text-cyan-300 focus:outline-none focus:border-cyan-500"
           />
           <button
             onClick={handleSavePin}

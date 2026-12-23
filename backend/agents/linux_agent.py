@@ -89,29 +89,38 @@ class LinuxAgent(BaseAgent):
             pass
 
     def validate_command(self, command: str):
-        """Validate command for safety - check against dangerous patterns."""
+        """Validate command for safety - check against dangerous patterns and whitelist."""
         dangerous_patterns = [
-            r"rm\s+-.*rf\s+/",  # rm -rf / style commands
-            r"dd\s+if=.*of=/dev/[a-z]+",  # dd commands targeting devices
-            r":\(\)\s*{\s*:\|:\s*&\s*};\s*:",  # fork bomb
-            r">\s*/dev/[a-z]+",  # redirects to devices
-            r";\s*rm\s+",  # chained rm commands
+            r"rm\s+(-[a-zA-Z]*r[a-zA-Z]*\s+-[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-[a-zA-Z]*r[a-zA-Z]*f)\s+/\s*($|[;&|])",
+            r"dd\s+if=.*of=/dev/[a-z]+",
+            r":\(\)\s*{\s*:\|:\s*&\s*};\s*:",
+            r">\s*/dev/(sd|nvme|mmcblk|vd)[a-z0-9]+",
+            r"(?:;|&&|\|\||\|)\s*rm\s+",
         ]
-        
+
         for pattern in dangerous_patterns:
             if re.search(pattern, command, re.IGNORECASE):
                 return {"allowed": False, "reason": "Dangerous command pattern detected"}
-        
+
         try:
             cmd_parts = shlex.split(command) if command else []
         except ValueError:
-            cmd_parts = command.split() if command else []
+            return {"allowed": False, "reason": "Malformed command syntax"}
 
         if cmd_parts:
             base_cmd = cmd_parts[0].split('/')[-1]
-            if base_cmd not in self.allowed_commands and not command.startswith("sudo"):
+            if base_cmd not in self.allowed_commands:
                 return {"allowed": False, "reason": f"Command '{base_cmd}' not in allowed list"}
-        
+            # Disallow arbitrary command bypass via sudo/pkexec wrapping a disallowed binary
+            if base_cmd in ("sudo", "pkexec") and len(cmd_parts) > 1:
+                inner_idx = 1
+                while inner_idx < len(cmd_parts) and cmd_parts[inner_idx].startswith("-"):
+                    inner_idx += 1
+                if inner_idx < len(cmd_parts):
+                    inner_cmd = cmd_parts[inner_idx].split("/")[-1]
+                    if inner_cmd not in self.allowed_commands:
+                        return {"allowed": False, "reason": f"Privileged command '{inner_cmd}' not in allowed list"}
+
         return {"allowed": True, "wrappedCommand": command}
 
     async def execute(self, command: str, category: str = "RAW_COMMAND"):
@@ -122,22 +131,40 @@ class LinuxAgent(BaseAgent):
         
         cmd_lower = command.lower().strip()
 
-        # 0. Chained shell commands (e.g. "hyprctl dispatch workspace 2 && hyprctl dispatch exec code .")
-        if "&&" in command or ";" in command:
-            sub_cmds = [c.strip() for c in re.split(r"&&|;", command) if c.strip()]
-            outputs = []
-            all_ok = True
-            for sub in sub_cmds:
-                sub_res = await self.execute(sub, category)
-                if sub_res.get("stdout"):
-                    outputs.append(sub_res["stdout"])
-                if not sub_res.get("success", False):
-                    all_ok = False
-            return {"success": all_ok, "action": "EXECUTE_SYSTEM_COMMAND", "sysCommand": command, "stdout": "\n".join(outputs), "stderr": "", "alreadyExecuted": True}
+        # 0. Direct shell commands must NOT be hijacked by natural-language keyword rules
+        first_token = ""
+        try:
+            toks = shlex.split(command.strip())
+            first_token = toks[0].split("/")[-1].lower() if toks else ""
+        except ValueError:
+            first_token = cmd_lower.split()[0].split("/")[-1] if cmd_lower.split() else ""
+        is_direct_shell = first_token in {
+            "echo", "cat", "ls", "grep", "find", "sleep", "systemctl", "xdg-open",
+            "git", "python", "python3", "node", "npm", "pacman", "yay", "paru",
+            "curl", "wget", "ps", "df", "du", "free", "uname", "whoami", "mkdir", "cp", "mv", "touch",
+        }
 
-        # 1. YouTube Play & Direct Watch Autoplay Handler (Desktop & Mobile)
-        yt_play_match = re.search(r"(?:play|search|watch)\s+(.+?)(?:\s+on\s+youtube)?$", cmd_lower) if ("youtube" in cmd_lower or "play" in cmd_lower or "song" in cmd_lower) else None
-        if yt_play_match or "youtube" in cmd_lower:
+        # 0b. Chained shell commands (only split outside quotes when not already a single shell utility)
+        if ("&&" in command or ";" in command) and first_token != "echo":
+            sub_cmds = [c.strip() for c in re.split(r"(?:&&|;)(?=(?:[^'\"]|'[^']*'|\"[^\"]*\")*$)", command) if c.strip()]
+            if len(sub_cmds) > 1:
+                outputs = []
+                all_ok = True
+                for sub in sub_cmds:
+                    sub_res = await self.execute(sub, category)
+                    if sub_res.get("stdout"):
+                        outputs.append(sub_res["stdout"])
+                    if not sub_res.get("success", False):
+                        all_ok = False
+                return {"success": all_ok, "action": "EXECUTE_SYSTEM_COMMAND", "sysCommand": command, "stdout": "\n".join(outputs), "stderr": "", "alreadyExecuted": True}
+
+        # 1. YouTube Play & Direct Watch Autoplay Handler (skip direct shell commands)
+        yt_play_match = (
+            re.search(r"^(?:luna\s+)?(?:play|search|watch)\s+(.+?)(?:\s+on\s+youtube)?$", cmd_lower)
+            if not is_direct_shell and ("youtube" in cmd_lower or re.match(r"^(?:luna\s+)?(?:play|watch)\s+", cmd_lower) or "song" in cmd_lower)
+            else None
+        )
+        if not is_direct_shell and (yt_play_match or (cmd_lower in ("youtube", "open youtube", "launch youtube"))):
             is_mobile_req = any(m in cmd_lower for m in ["on mobile", "on phone", "on android", "on device"])
             if is_mobile_req:
                 res = await adb_manager.launch_app("youtube")
@@ -203,8 +230,8 @@ class LinuxAgent(BaseAgent):
                 await asyncio.create_subprocess_exec("xdg-open", "https://web.whatsapp.com", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                 return {"success": True, "action": "APP_CONTROL", "sysCommand": "xdg-open 'https://web.whatsapp.com'", "stdout": "Opened WhatsApp Web on Arch Linux", "stderr": "", "alreadyExecuted": True}
 
-        # 3. Desktop Application Launchers on Arch Linux (Firefox, Code, Kitty, Spotify, Telegram, Discord)
-        if any(verb in cmd_lower for verb in ["open", "launch", "start", "run"]):
+        # 3. Desktop Application Launchers on Arch Linux (only natural-language requests)
+        if not is_direct_shell and re.match(r"^(?:open|launch|start)\s+", cmd_lower):
             if "firefox" in cmd_lower or "browser" in cmd_lower:
                 await asyncio.create_subprocess_exec("firefox", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                 return {"success": True, "action": "APP_CONTROL", "sysCommand": "firefox", "stdout": "Opened Firefox browser on Arch Linux", "stderr": "", "alreadyExecuted": True}
@@ -239,31 +266,36 @@ class LinuxAgent(BaseAgent):
                     await asyncio.create_subprocess_exec("xdg-open", "https://discord.com/app", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                     return {"success": True, "action": "APP_CONTROL", "sysCommand": "xdg-open 'https://discord.com/app'", "stdout": "Opened Discord Web on Arch Linux", "stderr": "", "alreadyExecuted": True}
 
-        # 2. System Power Actions (Shutdown, Reboot, Suspend, Lock)
-        if "poweroff" in cmd_lower or "shutdown" in cmd_lower:
-            success = system_controller.power_action("shutdown")
-            return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl poweroff", "stdout": "Initiating system shutdown...", "stderr": "", "alreadyExecuted": True}
-        if "reboot" in cmd_lower or "restart" in cmd_lower:
-            success = system_controller.power_action("reboot")
-            return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl reboot", "stdout": "Initiating system reboot...", "stderr": "", "alreadyExecuted": True}
-        if "suspend" in cmd_lower or "sleep" in cmd_lower:
-            success = system_controller.power_action("suspend")
-            return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl suspend", "stdout": "Suspending system...", "stderr": "", "alreadyExecuted": True}
-        if "lockscreen" in cmd_lower or "lock screen" in cmd_lower or ("lock" in cmd_lower and "session" in cmd_lower):
-            success = system_controller.power_action("lock")
-            return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "loginctl lock-session", "stdout": "Locking screen...", "stderr": "", "alreadyExecuted": True}
+        # 2. System Power Actions (strict match so `sleep 5`, `systemctl restart nginx`, `echo shutdown` aren't hijacked)
+        if not is_direct_shell:
+            if cmd_lower in ("poweroff", "shutdown", "shutdown now", "power off", "turn off pc", "turn off computer"):
+                success = system_controller.power_action("shutdown")
+                return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl poweroff", "stdout": "Initiating system shutdown...", "stderr": "", "alreadyExecuted": True}
+            if cmd_lower in ("reboot", "restart", "reboot now", "restart pc", "restart computer"):
+                success = system_controller.power_action("reboot")
+                return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl reboot", "stdout": "Initiating system reboot...", "stderr": "", "alreadyExecuted": True}
+            if cmd_lower in ("suspend", "sleep", "sleep pc", "suspend system"):
+                success = system_controller.power_action("suspend")
+                return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "systemctl suspend", "stdout": "Suspending system...", "stderr": "", "alreadyExecuted": True}
+            if "lockscreen" in cmd_lower or "lock screen" in cmd_lower or ("lock" in cmd_lower and "session" in cmd_lower):
+                success = system_controller.power_action("lock")
+                return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": "loginctl lock-session", "stdout": "Locking screen...", "stderr": "", "alreadyExecuted": True}
 
         # 3. Brightness Control
-        bright_match = re.search(r"brightness(?:ctl)?\s+(?:set\s+)?([+\-]?\d+%?)", cmd_lower) or re.search(r"(increase|decrease|up|down)\s+brightness", cmd_lower)
+        bright_match = re.search(r"brightness(?:ctl)?\s+(?:set\s+)?([+\-]?\d+%?[+\-]?)", cmd_lower) or re.search(r"(increase|decrease|up|down)\s+brightness", cmd_lower)
         if bright_match:
             val = bright_match.group(1) if len(bright_match.groups()) == 1 and bright_match.group(1) else ("+10%" if "increase" in cmd_lower or "up" in cmd_lower else "-10%")
             success = system_controller.adjust_brightness(val)
             return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": f"brightnessctl set {val}", "stdout": f"Brightness adjusted: {val}", "stderr": "", "alreadyExecuted": True}
 
-        # 4. Volume & Mute Control
-        vol_match = re.search(r"set-volume.*([\d%+-]+)", cmd_lower) or re.search(r"amixer.*set.*Master.*([\d%+-]+)", cmd_lower) or re.search(r"(volume|sound)\s+(up|down|mute|unmute|\d+%)", cmd_lower)
+        # 4. Volume & Mute Control (supports absolute `65%` and relative `5%+`/`5%-`)
+        vol_match = (
+            re.search(r"set-volume\s+\S+\s+([\d.]+%?|\d+%?[+\-])", cmd_lower)
+            or re.search(r"amixer\b.*\bset\s+master\s+([\d.]+%?[+\-]?)", cmd_lower)
+            or re.search(r"(?:volume|sound)\s+(up|down|mute|unmute|\d+%)", cmd_lower)
+        )
         if vol_match:
-            change = vol_match.group(1) if len(vol_match.groups()) == 1 else vol_match.group(2)
+            change = vol_match.group(1)
             success = system_controller.set_volume(change)
             return {"success": success, "action": "SYSTEM_MANAGEMENT", "sysCommand": f"wpctl set-volume @DEFAULT_AUDIO_SINK@ {change}", "stdout": f"Volume adjusted: {change}", "stderr": "", "alreadyExecuted": True}
 
@@ -345,12 +377,14 @@ class LinuxAgent(BaseAgent):
                     "alreadyExecuted": True
                 }
             except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
                 return {
-                    "success": True,
+                    "success": False,
                     "action": "EXECUTE_SYSTEM_COMMAND",
                     "sysCommand": val["wrappedCommand"],
-                    "stdout": "Command started in background",
-                    "stderr": "",
+                    "stdout": "",
+                    "stderr": "Command timed out after 8 seconds",
                     "alreadyExecuted": True
                 }
         except Exception as e:

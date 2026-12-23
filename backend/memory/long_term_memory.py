@@ -21,10 +21,10 @@ class LongTermMemory:
     async def save_interaction(self, session_id: str, role: str, content: str):
         if not self.collection:
             return
-        
-        import os
-        doc_id = f"{session_id}_{os.urandom(4).hex()}"
-        
+
+        import uuid
+        doc_id = f"{session_id}_{uuid.uuid4().hex}"
+
         try:
             await asyncio.to_thread(
                 self.collection.add,
@@ -38,18 +38,22 @@ class LongTermMemory:
     async def semantic_search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         if not self.collection:
             return []
-        
+
         try:
             results = await asyncio.to_thread(
                 self.collection.query,
                 query_texts=[query],
                 n_results=limit
             )
-            
+
             memories = []
-            if results and results.get('documents') and results['documents'][0]:
-                for doc, meta in zip(results['documents'][0], results['metadatas'][0]):
-                    memories.append({"content": doc, "role": meta.get("role", "unknown")})
+            docs_list = (results or {}).get("documents") or []
+            metas_list = (results or {}).get("metadatas") or []
+            if docs_list and docs_list[0]:
+                metas = metas_list[0] if metas_list and metas_list[0] else [None] * len(docs_list[0])
+                for doc, meta in zip(docs_list[0], metas):
+                    role = meta.get("role", "unknown") if isinstance(meta, dict) else "unknown"
+                    memories.append({"content": doc, "role": role})
             return memories
         except Exception as e:
             print(f"Memory search error: {e}")

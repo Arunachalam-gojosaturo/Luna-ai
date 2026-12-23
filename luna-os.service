@@ -1,12 +1,13 @@
 [Unit]
-Description=Luna OS Backend Service
-After=network.target
+Description=Luna AI Backend Service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=%u
-ExecStart=/opt/luna-os/venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
-WorkingDirectory=/opt/luna-os
+WorkingDirectory=%h/.local/share/luna-ai
+EnvironmentFile=-%h/.local/share/luna-ai/.env
+ExecStart=%h/.local/share/luna-ai/venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
 Restart=on-failure
 RestartSec=5s
 StandardOutput=journal
